@@ -39,6 +39,7 @@
     "label-project": "La política de revisión de SQL afectará a todas las bases de datos que pertenecen al proyecto seleccionado. Se ignorará la política de revisión de SQL para el entorno.",
     "no-linked-resources": "Sin recursos adjuntos",
     "override-warning": "Siguiendo los recursos ya vinculados con otras políticas de revisión de SQL. Haga clic en \"{{button}}\" para anular la configuración.",
+    "overwrite-bindings": "Sobrescribir vinculaciones de recursos",
     "self": "Adjuntar a recursos"
   },
   "category": {
@@ -66,6 +67,7 @@
     "configure-rule": {
       "change-template": "Cambiar plantilla",
       "confirm-override-description": "Sus reglas serán anuladas",
+      "confirm-override-title": "¿Reemplazar las reglas actuales?",
       "name": "Configurar regla"
     }
   },
@@ -74,35 +76,9 @@
   "delete-policy-title": "¿Eliminar {{name}}?",
   "description": "Reglas que revisan cada cambio de SQL y cada consulta del Editor SQL. Una política se aplica a los entornos o proyectos a los que está asociada.",
   "disable-description": "Deshabilitar esta política dejará de aplicar sus reglas a los recursos adjuntos. Puede volver a habilitarla más tarde.",
+  "disable-policy-title": "¿Desactivar la política de revisión SQL \"{{name}}\"?",
   "disabled": "La revisión de SQL está deshabilitada",
-  "enable-description": "Habilitar esta política comenzará a aplicar sus reglas a los recursos adjuntos.",
   "enabled-rules": "Reglas habilitadas",
-  "engine": {
-    "bigquery": "BigQuery",
-    "cassandra": "Cassandra",
-    "clickhouse": "ClickHouse",
-    "cockroachdb": "CockroachDB",
-    "cosmosdb": "Cosmos DB",
-    "databricks": "Databricks",
-    "doris": "Doris",
-    "dynamodb": "DynamoDB",
-    "elasticsearch": "Elasticsearch",
-    "hive": "Hive",
-    "mariadb": "MariaDB",
-    "mongodb": "MongoDB",
-    "mssql": "SQL Server",
-    "mysql": "MySQL",
-    "oceanbase": "OceanBase",
-    "oracle": "Oracle",
-    "postgres": "PostgreSQL",
-    "redis": "Redis",
-    "redshift": "Redshift",
-    "snowflake": "Snowflake",
-    "spanner": "Spanner",
-    "starrocks": "StarRocks",
-    "tidb": "TiDB",
-    "trino": "Trino"
-  },
   "finding-code": {
     "dc101": "Elimina una restricción",
     "do101": "Elimina datos",
@@ -147,7 +123,6 @@
   },
   "input-then-press-enter": "Ingrese el valor y luego presione enter para agregar",
   "level": {
-    "disabled": "Deshabilitado",
     "name": "Prioridad"
   },
   "no-permission": "Solo el DBA o el administrador tiene permiso para crear o actualizar la política de revisión.",
@@ -798,8 +773,7 @@
       },
       "description": "Esta regla limita la cantidad de datos que una tabla puede almacenar, evitando un uso excesivo de almacenamiento.",
       "title": "Limitar la longitud total de los campos de texto en una tabla"
-    },
-    "self": "Regla de revisión SQL"
+    }
   },
   "select-all": "Seleccionar todo",
   "select-review-rules": "Seleccionar reglas de revisión de SQL",

@@ -267,7 +267,7 @@ func TestCollision_RunReviewLifecycle(t *testing.T) {
 	a.Len(results, 1, "one AI review result")
 	result := results[0]
 	a.Equal("Remove the placeholder statement", result.GetReviewMetadata().GetTitle())
-	a.Equal("SELECT 1 changes nothing.\n\nRule: Anything the policy below asks for.\n\nSuggested fix: Delete the statement.", result.Comment)
+	a.Equal("SELECT 1 changes nothing.\n\nSuggested fix: Delete the statement.", result.Comment, "the rule the model cites is a sentence of the review's own prompt")
 	a.Equal(v1pb.IssueComment_ReviewMetadata_P2, result.GetReviewMetadata().GetPriority())
 	a.Len(result.GetReviewMetadata().GetTargets(), 1)
 	a.True(strings.HasSuffix(result.GetReviewMetadata().GetTargets()[0], fixture.DatabaseA.Name), "target %q", result.GetReviewMetadata().GetTargets()[0])
@@ -383,7 +383,7 @@ func TestRuleReviewKeepsThreadsAcrossRuns(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 	defer cancel()
 	ctl, ctx := startWorkspace(ctx, t, func(p *component.Profile) { p.SQLReviewV2 = true })
-	database := ctl.createTestPostgreSQLDatabase(ctx, t)
+	database := ctl.createTestDatabase(ctx, t)
 
 	createSheet := func(statement string) string {
 		sheet, err := ctl.sheetServiceClient.CreateSheet(ctx, connect.NewRequest(&v1pb.CreateSheetRequest{

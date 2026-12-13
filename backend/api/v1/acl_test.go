@@ -220,7 +220,7 @@ func TestResolveRawResourceRequiresIdentifiers(t *testing.T) {
 		"instances/",
 		"instances/instance-a/databases/",
 	} {
-		resource, err := resolveRawResource(ctx, nil, name)
+		resource, err := resolveRawResourceWithArchivedProject(ctx, nil, name, false)
 		require.Error(t, err, name)
 		require.Equal(t, connect.CodeInvalidArgument, connect.CodeOf(err), name)
 		require.Nil(t, resource, name)
@@ -420,6 +420,13 @@ func TestGetResourceFromRequest(t *testing.T) {
 			request: &v1pb.ListReviewConfigsRequest{},
 			method:  "/bytebase.v1.ReviewConfigService/ListReviewConfigs",
 			want:    []string{""},
+		},
+		{
+			// Without a resource reference on name, the check would fall back
+			// to the workspace and refuse a project member.
+			request: &v1pb.GetIssueCommentRequest{Name: "projects/hello/issues/1/issueComments/comment-a"},
+			method:  "/bytebase.v1.IssueService/GetIssueComment",
+			want:    []string{"projects/hello/issues/1/issueComments/comment-a"},
 		},
 		{
 			request: &v1pb.BatchUpdateDatabasesRequest{

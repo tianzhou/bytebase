@@ -28,7 +28,6 @@ import (
 	"github.com/bytebase/bytebase/backend/component/dbfactory"
 	"github.com/bytebase/bytebase/backend/component/iam"
 	"github.com/bytebase/bytebase/backend/component/sample"
-	"github.com/bytebase/bytebase/backend/component/sheet"
 	"github.com/bytebase/bytebase/backend/component/webhook"
 	"github.com/bytebase/bytebase/backend/enterprise"
 	v1pb "github.com/bytebase/bytebase/backend/generated-go/v1"
@@ -41,7 +40,6 @@ func configureGrpcRouters(
 	ctx context.Context,
 	e *echo.Echo,
 	stores *store.Store,
-	sheetManager *sheet.Manager,
 	dbFactory *dbfactory.DBFactory,
 	licenseService *enterprise.LicenseService,
 	profile *config.Profile,
@@ -92,7 +90,7 @@ func configureGrpcRouters(
 	)
 	aiService := apiv1.NewAIService(stores)
 	accessGrantService := apiv1.NewAccessGrantService(stores, licenseService, webhookManager, bus)
-	actuatorService := apiv1.NewActuatorService(stores, profile, schemaSyncer, licenseService, sampleManager)
+	actuatorService := apiv1.NewActuatorService(stores, profile, licenseService, sampleManager)
 	auditLogService := apiv1.NewAuditLogService(stores, licenseService)
 	authService := apiv1.NewAuthService(stores, secret, licenseService, profile, iamManager)
 	celService := apiv1.NewCelService()
@@ -106,10 +104,10 @@ func configureGrpcRouters(
 	instanceService := apiv1.NewInstanceService(stores, secret, profile, licenseService, dbFactory, schemaSyncer, sampleManager)
 	issueService := apiv1.NewIssueService(stores, webhookManager, bus, licenseService, iamManager, profile)
 	orgPolicyService := apiv1.NewOrgPolicyService(stores, licenseService, iamManager)
-	planService := apiv1.NewPlanService(stores, bus, iamManager, webhookManager, licenseService, profile)
+	planService := apiv1.NewPlanService(stores, bus, iamManager, licenseService, profile)
 	projectService := apiv1.NewProjectService(stores, profile, iamManager, sampleManager, licenseService)
 	queryHistoryService := apiv1.NewQueryHistoryService(stores)
-	releaseService := apiv1.NewReleaseService(stores, sheetManager, dbFactory, licenseService)
+	releaseService := apiv1.NewReleaseService(stores, dbFactory, licenseService)
 	reviewConfigService := apiv1.NewReviewConfigService(stores)
 	revisionService := apiv1.NewRevisionService(stores)
 	roleService := apiv1.NewRoleService(stores, iamManager, licenseService)
@@ -119,8 +117,8 @@ func configureGrpcRouters(
 	sqlService := apiv1.NewSQLService(stores, schemaSyncer, dbFactory, licenseService, iamManager, queryHistoryService)
 	subscriptionService := apiv1.NewSubscriptionService(profile, stores, licenseService)
 	userService := apiv1.NewUserService(stores, secret, licenseService, profile, iamManager)
-	serviceAccountService := apiv1.NewServiceAccountService(stores, profile, iamManager)
-	workloadIdentityService := apiv1.NewWorkloadIdentityService(stores, profile, iamManager)
+	serviceAccountService := apiv1.NewServiceAccountService(stores, profile)
+	workloadIdentityService := apiv1.NewWorkloadIdentityService(stores, profile)
 	savedQueryService := apiv1.NewSavedQueryService(stores, iamManager)
 	workspaceService := apiv1.NewWorkspaceService(stores, iamManager, profile, licenseService, authService)
 

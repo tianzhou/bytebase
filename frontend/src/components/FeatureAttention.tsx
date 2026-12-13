@@ -3,9 +3,10 @@ import { LoaderCircle } from "lucide-react";
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { router } from "@/app/router";
-import { Alert } from "@/components/ui/alert";
+import { Alert, AlertActions } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { useServerState, useSubscriptionState } from "@/hooks/useAppState";
+import { cn } from "@/lib/utils";
 import { useAppStore } from "@/stores/app";
 import { ENTERPRISE_INQUIRE_LINK, instanceLimitFeature } from "@/types";
 import type {
@@ -159,11 +160,18 @@ export function FeatureAttention({
     <Button
       appearance={compact ? "outline" : "solid"}
       size="sm"
-      className="shrink-0 whitespace-nowrap"
+      className={cn(
+        "shrink-0",
+        compact
+          ? "whitespace-nowrap"
+          : "h-auto max-w-full whitespace-normal py-1.5"
+      )}
       disabled={startingTrial}
       onClick={() => void onAction()}
     >
-      {startingTrial && <LoaderCircle className="animate-spin" />}
+      {startingTrial && (
+        <LoaderCircle className="size-4 shrink-0 animate-spin" />
+      )}
       {actionText}
     </Button>
   );
@@ -173,22 +181,29 @@ export function FeatureAttention({
       {compact ? (
         // An upsell is not a warning: the info tone, with the body in the
         // normal text color so the sentence reads first.
-        <Alert variant="info" className="items-center rounded-sm shadow-none">
-          <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
-            <p className="min-w-0 flex-1 text-control">{requirementText}</p>
-            {actionButton}
-          </div>
+        <Alert
+          variant="info"
+          className="rounded-sm shadow-none"
+          actions={
+            actionButton ? (
+              <AlertActions>{actionButton}</AlertActions>
+            ) : undefined
+          }
+        >
+          <p className="min-w-0 text-control">{requirementText}</p>
         </Alert>
       ) : (
         <Alert
           variant={isWarning ? "warning" : "info"}
           title={title}
           description={
-            <span className="whitespace-pre-line">{descriptionText}</span>
+            <span className="block max-w-prose whitespace-pre-line">
+              {descriptionText}
+            </span>
           }
         >
           {actionButton && (
-            <div className="mt-3 flex justify-end">{actionButton}</div>
+            <div className="mt-3 flex justify-start">{actionButton}</div>
           )}
         </Alert>
       )}

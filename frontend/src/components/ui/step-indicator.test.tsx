@@ -26,7 +26,7 @@ const renderIntoContainer = (element: ReactElement) => {
 };
 
 describe("StepIndicator", () => {
-  test("marks reached steps with accent and future steps as muted", () => {
+  test("fills only the current step with the accent; a completed step has a tinted check and a plain title", () => {
     const { container, unmount } = renderIntoContainer(
       <StepIndicator
         currentIndex={1}
@@ -44,9 +44,17 @@ describe("StepIndicator", () => {
       "Second",
       "Third",
     ]);
-    expect(labels[0].className).toContain("text-accent");
-    expect(labels[1].className).toContain("text-accent");
-    expect(labels[2].className).toContain("text-control-light");
+    expect(labels[0]).not.toHaveClass("text-accent");
+    expect(labels[0]).toHaveClass("text-control");
+    expect(labels[0]).not.toHaveClass("font-medium");
+    expect(labels[1]).toHaveClass("text-accent", "font-medium");
+    expect(labels[2]).toHaveClass("text-control-light");
+    expect(labels[2]).not.toHaveClass("font-medium");
+    const circles = labels.map((label) => label.previousElementSibling);
+    expect(circles[0]).toHaveClass("bg-accent/10", "text-accent");
+    expect(circles[0]).not.toHaveClass("bg-accent");
+    expect(circles[1]).toHaveClass("bg-accent", "text-accent-text");
+    expect(circles[2]).toHaveClass("bg-control-bg-hover", "text-control-light");
     expect(container.querySelector("svg")).toBeTruthy();
     // A completed step shows a check, which carries the number it replaced.
     expect(container.textContent).not.toContain("1");
@@ -123,6 +131,27 @@ describe("StepIndicator", () => {
         ]);
         unmount();
       });
+    });
+
+    test("measures the same row on every step, so changing step never switches between full and compact", () => {
+      const steps = [{ title: "First" }, { title: "Second" }, { title: "Third" }];
+      const measured = (currentIndex: number) => {
+        const { container, unmount } = renderIntoContainer(
+          <StepIndicator fitOneRow currentIndex={currentIndex} steps={steps} />
+        );
+        // The out-of-sight row whose width decides the mode.
+        const titles = [
+          ...container.querySelectorAll('ol[aria-hidden="true"] li span'),
+        ].map((title) => ({
+          text: title.textContent,
+          bold: title.classList.contains("font-medium"),
+        }));
+        unmount();
+        return titles;
+      };
+
+      expect(measured(0)).toEqual(measured(2));
+      expect(measured(1).every(({ bold }) => bold)).toBe(true);
     });
 
     test("keeps every title in sight when the steps fit one row", () => {

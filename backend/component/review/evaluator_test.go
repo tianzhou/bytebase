@@ -15,12 +15,7 @@ import (
 	"github.com/bytebase/bytebase/backend/enterprise"
 	storepb "github.com/bytebase/bytebase/backend/generated-go/store"
 	v1pb "github.com/bytebase/bytebase/backend/generated-go/v1"
-
-	// Registers the BigQuery parser handlers the same way backend/server
-	// ultimate.go does for the server binary; statementTypesFromParser resolves
-	// through that registry.
-	parserbase "github.com/bytebase/bytebase/backend/plugin/parser/base"
-	_ "github.com/bytebase/bytebase/backend/plugin/parser/bigquery"
+	"github.com/bytebase/bytebase/backend/plugin/parser"
 	"github.com/bytebase/bytebase/backend/runner/plancheck"
 	"github.com/bytebase/bytebase/backend/store"
 )
@@ -1076,7 +1071,7 @@ func setupApprovalDatabaseGroupFixture(ctx context.Context, t *testing.T, s *sto
 }
 
 // TestApprovalTemplateMatchesOnEngineWithoutStatementReport is the BYT-10131
-// regression. BigQuery is outside common.EngineSupportStatementReport, so no
+// regression. BigQuery is outside engines.StatementReport, so no
 // SQL summary report exists and statement.sql_type used to be absent from the
 // activation; cel-go resolved it to an unknown and the rule was dropped as a
 // non-match, so the issue reported "No approval required". Both polarities are
@@ -1228,7 +1223,7 @@ func TestExpandCELVarsDeduplicatesActivations(t *testing.T) {
 }
 
 // OceanBase runs the statement report, so its statement.sql_type comes from the
-// report's StatementTypes that plancheck.SummaryStatementTypes produces
+// report's StatementTypes that parser.GetStatementTypes produces
 // (BYT-10136). Cells cover both rule polarities, fail-closed handling of an
 // unclassified statement, first-matching-rule order on a mixed sheet, and the
 // risk level derived from the same list.
@@ -1280,9 +1275,9 @@ func TestApprovalRuleMatchesOceanBaseSummaryReport(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			a := require.New(t)
-			stmts, err := parserbase.ParseStatements(storepb.Engine_OCEANBASE, tt.statement)
+			stmts, err := parser.ParseStatements(storepb.Engine_OCEANBASE, tt.statement)
 			a.NoError(err)
-			statementTypes, err := plancheck.SummaryStatementTypes(storepb.Engine_OCEANBASE, parserbase.ExtractASTs(stmts))
+			statementTypes, err := parser.GetStatementTypes(storepb.Engine_OCEANBASE, stmts)
 			a.NoError(err)
 			a.NotEmpty(statementTypes, "the OceanBase summary report must carry statement types")
 
@@ -1331,12 +1326,11 @@ func TestApprovalRuleMatchesMSSQLAliasTarget(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			a := require.New(t)
-			stmts, err := parserbase.ParseStatements(storepb.Engine_MSSQL, tt.statement)
+			stmts, err := parser.ParseStatements(storepb.Engine_MSSQL, tt.statement)
 			a.NoError(err)
-			asts := parserbase.ExtractASTs(stmts)
-			statementTypes, err := plancheck.SummaryStatementTypes(storepb.Engine_MSSQL, asts)
+			statementTypes, err := parser.GetStatementTypes(storepb.Engine_MSSQL, stmts)
 			a.NoError(err)
-			changeSummary, err := parserbase.ExtractChangedResources(storepb.Engine_MSSQL, "db", "dbo", nil, asts, tt.statement)
+			changeSummary, err := parser.ExtractChangedResources(storepb.Engine_MSSQL, "db", "dbo", nil, stmts, tt.statement)
 			a.NoError(err)
 
 			report := &storepb.PlanCheckRunResult_Result_SqlSummaryReport{

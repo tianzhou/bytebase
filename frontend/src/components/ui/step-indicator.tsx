@@ -204,18 +204,23 @@ export function StepIndicator({
     );
   }
 
-  const items = (compact: boolean) =>
+  // `measure` draws every title at the current step's weight, so the width
+  // that picks full or compact is the same on every step.
+  const items = (compact: boolean, measure = false) =>
     steps.map((step, index) => {
-      const isReached = activeIndex >= 0 && index <= activeIndex;
+      const isCurrent = index === activeIndex;
       const isCompleted = activeIndex >= 0 && index < activeIndex;
+      // Only the current step is filled with the accent, so the eye finds where it is.
       const body = (
         <div className="flex items-center gap-x-2">
           <div
             className={cn(
               "flex size-6 items-center justify-center rounded-full text-xs font-medium",
-              isReached
-                ? "bg-accent text-accent-text"
-                : "bg-control-bg-hover text-control-light"
+              isCurrent && "bg-accent text-accent-text",
+              isCompleted && "bg-accent/10 text-accent",
+              !isCurrent &&
+                !isCompleted &&
+                "bg-control-bg-hover text-control-light"
             )}
           >
             {isCompleted ? (
@@ -231,8 +236,11 @@ export function StepIndicator({
           <span
             className={cn(
               "text-sm",
-              isReached ? "text-accent font-medium" : "text-control-light",
-              compact && index !== activeIndex && "sr-only"
+              (isCurrent || measure) && "font-medium",
+              isCurrent && "text-accent",
+              isCompleted && "text-control",
+              !isCurrent && !isCompleted && "text-control-light",
+              compact && !isCurrent && "sr-only"
             )}
           >
             {step.title}
@@ -291,7 +299,7 @@ export function StepIndicator({
         aria-hidden="true"
         className="pointer-events-none invisible absolute top-0 left-0 flex w-max items-center gap-x-2 px-0.5"
       >
-        {items(false)}
+        {items(false, true)}
       </ol>
     </div>
   );

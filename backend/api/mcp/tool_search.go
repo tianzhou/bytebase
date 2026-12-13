@@ -117,11 +117,11 @@ func (s *Server) formatService(service string) string {
 	unavailable := s.openAPIIndex.GetUnavailableEndpoints(service)
 	switch {
 	case len(endpoints) > 0 && len(unavailable) > 0:
-		return s.formatEndpoints(endpoints, 0) + "## Not available over MCP\n\n" +
+		return s.formatEndpoints(endpoints) + "## Not available over MCP\n\n" +
 			"These exist in Bytebase, but no MCP session can call them, whatever the user's permissions. " +
 			mcpUnavailableWayOut + "\n\n" + formatRefusals(unavailable)
 	case len(endpoints) > 0:
-		return s.formatEndpoints(endpoints, 0)
+		return s.formatEndpoints(endpoints)
 	case len(unavailable) > 0:
 		var sb strings.Builder
 		fmt.Fprintf(&sb, "%s is not available over MCP: no MCP session can call its operations, whatever the user's permissions. %s\n\n",
@@ -182,6 +182,9 @@ func endpointNote(ep *EndpointInfo) string {
 	case v1connect.OrgPolicyServiceUpdatePolicyProcedure:
 		return "MCP sessions change the workspace masking rules through the administer_workspace tool, and masking exemptions " +
 			"through grant_masking_exemption and revoke_masking_exemption; each asks the user to confirm first. " +
+			"For masking rules, author algorithm (fullMask, rangeMask, innerOuterMask, or sha256Mask) rather than deprecated semanticType or md5Mask " +
+			"(untouched stored legacy rules are preserved verbatim); conditions can match resource.semantic_type and resource.schema_name, " +
+			"and upper bounds on resource.classification_level (< or <=) must guard resource.classification_level > 0. " +
 			"call_api is refused for every policy."
 	case v1connect.InstanceServiceCreateInstanceProcedure:
 		return "MCP sessions add a PostgreSQL instance that signs in with a user name and password to a project, through the administer_workspace tool, " +
@@ -206,23 +209,19 @@ func endpointNote(ep *EndpointInfo) string {
 		return ""
 	}
 	// Masking adds the built-in types to the saved ones
-	// (getSemanticTypesSettingWithBuiltins, backend/api/v1/semantic_type.go).
+	// (SemanticTypesSetting, backend/component/query/result_masker.go).
 	return fmt.Sprintf("MCP sessions read only these settings: %s. The user's own Bytebase permissions still apply. "+
 		"A setting the workspace has never saved returns \"setting <NAME> not found\". "+
 		"SEMANTIC_TYPES lists the saved types only, without the MD5 masking salt. "+
-		"The built-in types bb.default (full mask) and bb.default-partial (partial mask) always exist as well, "+
+		"The built-in entity types (bb.email, bb.phone, bb.person_name, bb.address, bb.birth_date, bb.national_id, bb.credit_card, bb.bank_account, bb.ip_address, bb.secret, bb.sensitive) "+
+		"and legacy types bb.default (full mask) and bb.default-partial (partial mask) always exist as well, "+
 		"so \"not found\" for SEMANTIC_TYPES means only that no custom types are saved.", strings.Join(auth.MCPReadableSettingNames(), ", "))
 }
 
-func (*Server) formatEndpoints(endpoints []*EndpointInfo, limit int) string {
+func (*Server) formatEndpoints(endpoints []*EndpointInfo) string {
 	var sb strings.Builder
 
-	if limit > 0 && len(endpoints) > limit {
-		fmt.Fprintf(&sb, "Showing %d of %d results:\n\n", limit, len(endpoints))
-		endpoints = endpoints[:limit]
-	} else {
-		fmt.Fprintf(&sb, "Found %d endpoints:\n\n", len(endpoints))
-	}
+	fmt.Fprintf(&sb, "Found %d endpoints:\n\n", len(endpoints))
 
 	for i, ep := range endpoints {
 		fmt.Fprintf(&sb, "### %d. %s/%s\n", i+1, ep.Service, ep.Method)

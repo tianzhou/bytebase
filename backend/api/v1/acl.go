@@ -49,7 +49,7 @@ func (in *ACLInterceptor) WrapUnary(next connect.UnaryFunc) connect.UnaryFunc {
 			// Keyed on the code because inside doACLCheck only a permission
 			// verdict answers PermissionDenied.
 			if connect.CodeOf(err) == connect.CodePermissionDenied {
-				setPermissionDenied(ctx)
+				common.SetPermissionDenied(ctx)
 			}
 			return nil, err
 		}
@@ -363,10 +363,6 @@ func findResourceResolver(route resourceRoute) (resourceRoute, resourceResolver,
 			return resourceRoute{}, nil, false
 		}
 	}
-}
-
-func resolveRawResource(ctx context.Context, stores *store.Store, name string) (*common.Resource, error) {
-	return resolveRawResourceWithArchivedProject(ctx, stores, name, false)
 }
 
 func resolveRawResourceWithArchivedProject(ctx context.Context, stores *store.Store, name string, allowArchivedProject bool) (*common.Resource, error) {

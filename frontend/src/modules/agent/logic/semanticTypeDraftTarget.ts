@@ -1,4 +1,5 @@
 import { isEqual } from "lodash-es";
+import { DraftHandoffBlockedError } from "./draftHandoffError";
 import type { MaskingRuleDraftContext } from "./maskingRuleDraft";
 import type { SemanticTypeDraft } from "./semanticTypeDraft";
 
@@ -20,7 +21,6 @@ interface Target {
     origin?: SemanticTypeDraftOrigin
   ) => Promise<void>;
 }
-export type SemanticTypeEditorSnapshot = SemanticTypeDraftEditorSnapshot;
 interface Registration {
   context: Context;
   target: Target;
@@ -71,12 +71,18 @@ export async function openSemanticTypeDraftInEditor(
     const snapshot = await current.target.getSnapshot();
     if (matching(context) !== current || !snapshot)
       throw new Error("The semantic type editor changed or is unavailable.");
-    if (snapshot.busy)
+    const sourceChanged =
+      expected &&
+      (expected.sessionId !== snapshot.sessionId ||
+        expected.revision !== snapshot.revision);
+    if (snapshot.busy && !sourceChanged)
       throw new Error(
         "The semantic type editor has unsaved changes or is busy."
       );
     if (expected && !isEqual(snapshot, expected))
-      throw new Error("The semantic type editor changed. Prepare a new draft.");
+      throw new DraftHandoffBlockedError(
+        "The semantic type editor changed. Prepare a new draft."
+      );
     await current.target.open(
       draft,
       context.chatId,

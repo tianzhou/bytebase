@@ -1,6 +1,7 @@
-import { Bot } from "lucide-react";
+import { ArrowUpRight, Bot, CircleAlert } from "lucide-react";
 import {
   type PointerEvent as ReactPointerEvent,
+  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -8,22 +9,34 @@ import {
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { WINDOW_MARGIN } from "../window";
+import { AgentPersistentPreview } from "./ui/AgentPersistentPreview";
 
 export interface AgentLauncherPosition {
   right: number;
   bottom: number;
 }
 
+export interface AgentAttentionPreviewItem {
+  chatId: string;
+  title: string;
+  prompt: string;
+}
+
 export function AgentMinimizedLauncher({
+  attentionChats = [],
   initialPosition,
   onPositionChange,
   onOpen,
+  onOpenChat,
 }: {
+  attentionChats?: readonly AgentAttentionPreviewItem[];
   initialPosition?: AgentLauncherPosition;
   onPositionChange?: (position: AgentLauncherPosition) => void;
   onOpen: () => void;
+  onOpenChat?: (chatId: string) => void;
 }) {
   const { t } = useTranslation();
+  const previewTitleId = useId();
   const buttonRef = useRef<HTMLButtonElement>(null);
   const [position, setPosition] = useState(
     initialPosition ?? { right: WINDOW_MARGIN, bottom: WINDOW_MARGIN }
@@ -52,12 +65,10 @@ export function AgentMinimizedLauncher({
     const updatePosition = () => {
       const { width, height } = button.getBoundingClientRect();
       const viewportHeight = window.innerHeight;
-      const rightOffset = Math.min(
+      let rightOffset = Math.min(
         Math.max(WINDOW_MARGIN, window.innerWidth - WINDOW_MARGIN - width),
         Math.max(WINDOW_MARGIN, desiredPositionRef.current.right)
       );
-      const right = window.innerWidth - rightOffset;
-      const left = right - width;
       const maximumBottom = Math.max(
         WINDOW_MARGIN,
         viewportHeight - WINDOW_MARGIN - height
@@ -71,12 +82,14 @@ export function AgentMinimizedLauncher({
           const style = getComputedStyle(footer);
           return style.display !== "none" && style.visibility !== "hidden";
         })
-        .map((footer) => footer.getBoundingClientRect())
-        .filter((rect) => rect.width > 0 && rect.height > 0)
-        .sort((a, b) => b.top - a.top);
+        .map((footer) => ({ footer, rect: footer.getBoundingClientRect() }))
+        .filter(({ rect }) => rect.width > 0 && rect.height > 0)
+        .sort((a, b) => b.rect.top - a.rect.top);
 
       // Measure collisions from the resting position, not the displaced button.
-      for (const rect of footerRects) {
+      for (const { footer, rect } of footerRects) {
+        const right = window.innerWidth - rightOffset;
+        const left = right - width;
         const buttonBottom = viewportHeight - nextBottom;
         if (
           rect.left < right &&
@@ -84,6 +97,38 @@ export function AgentMinimizedLauncher({
           rect.top < buttonBottom &&
           rect.bottom > buttonBottom - height
         ) {
+          if (footer.matches('[data-slot="sheet-footer"]')) {
+            const children = [...footer.children]
+              .filter((child) => {
+                const style = getComputedStyle(child);
+                return (
+                  style.display !== "none" && style.visibility !== "hidden"
+                );
+              })
+              .map((child) => child.getBoundingClientRect())
+              .filter((child) => child.width > 0 && child.height > 0);
+            const dockLeft = Math.max(WINDOW_MARGIN, rect.left + WINDOW_MARGIN);
+            const dockRight = dockLeft + width;
+            const dockBottom = Math.min(
+              viewportHeight - WINDOW_MARGIN,
+              rect.top + (rect.height + height) / 2
+            );
+            if (
+              children.length > 0 &&
+              dockRight <=
+                Math.min(
+                  rect.right - WINDOW_MARGIN,
+                  window.innerWidth - WINDOW_MARGIN
+                ) &&
+              dockBottom - height >= Math.max(rect.top, WINDOW_MARGIN) &&
+              dockBottom <= rect.bottom &&
+              children.every((child) => child.left >= dockRight + WINDOW_MARGIN)
+            ) {
+              rightOffset = window.innerWidth - dockRight;
+              nextBottom = viewportHeight - dockBottom;
+              continue;
+            }
+          }
           nextBottom = Math.min(
             maximumBottom,
             viewportHeight - rect.top + WINDOW_MARGIN
@@ -100,7 +145,9 @@ export function AgentMinimizedLauncher({
     const resizeObserver = new ResizeObserver(updatePosition);
     const syncFooters = () => {
       footers = [
-        ...document.querySelectorAll('[data-slot="sticky-action-footer"]'),
+        ...document.querySelectorAll(
+          '[data-slot="sticky-action-footer"], [data-slot="sheet-footer"]'
+        ),
       ];
       resizeObserver.disconnect();
       resizeObserver.observe(button);
@@ -109,6 +156,17 @@ export function AgentMinimizedLauncher({
     };
     const mutationObserver = new MutationObserver(syncFooters);
     mutationObserver.observe(document.body, { childList: true, subtree: true });
+    // Ancestor transforms move footers without changing their observed size.
+    const onFooterTransition = (event: Event) => {
+      const target = event.target;
+      if (
+        target instanceof Element &&
+        footers.some((footer) => target.contains(footer))
+      )
+        updatePosition();
+    };
+    document.addEventListener("transitionend", onFooterTransition, true);
+    document.addEventListener("transitioncancel", onFooterTransition, true);
     window.addEventListener("resize", updatePosition);
     window.addEventListener("scroll", updatePosition, true);
     syncFooters();
@@ -116,12 +174,18 @@ export function AgentMinimizedLauncher({
       updatePositionRef.current = () => {};
       resizeObserver.disconnect();
       mutationObserver.disconnect();
+      document.removeEventListener("transitionend", onFooterTransition, true);
+      document.removeEventListener(
+        "transitioncancel",
+        onFooterTransition,
+        true
+      );
       window.removeEventListener("resize", updatePosition);
       window.removeEventListener("scroll", updatePosition, true);
     };
   }, []);
 
-  return (
+  const button = (
     <Button
       ref={buttonRef}
       type="button"
@@ -177,5 +241,60 @@ export function AgentMinimizedLauncher({
     >
       <Bot className="size-5" aria-hidden="true" />
     </Button>
+  );
+  const showPreview = attentionChats.length > 0 && onOpenChat !== undefined;
+
+  return (
+    <>
+      {button}
+      {showPreview && (
+        <AgentPersistentPreview anchor={buttonRef}>
+          <section
+            aria-labelledby={previewTitleId}
+            className="flex max-h-(--available-height) w-80 max-w-(--available-width) flex-col overflow-hidden rounded-sm border border-warning/30 bg-background text-control shadow-md"
+            data-agent-attention-preview
+          >
+            <h2
+              id={previewTitleId}
+              className="flex shrink-0 items-center gap-2 border-b border-warning/30 bg-warning/10 px-3 py-2 text-sm font-medium text-control"
+            >
+              <Bot className="size-4 shrink-0 text-accent" aria-hidden="true" />
+              <span className="min-w-0 wrap-anywhere">
+                {t("agent.attention.needs-input")}
+              </span>
+            </h2>
+            <ul className="max-h-48 min-h-0 divide-y divide-block-border overflow-y-auto overscroll-contain">
+              {attentionChats.map(({ chatId, title, prompt }) => (
+                <li key={chatId}>
+                  <Button
+                    type="button"
+                    size="md"
+                    appearance="secondary"
+                    title={title}
+                    className="h-auto w-full justify-start gap-2 rounded-none py-2 text-left focus-visible:ring-inset focus-visible:ring-offset-0"
+                    onClick={() => onOpenChat(chatId)}
+                  >
+                    <CircleAlert
+                      className="size-4 shrink-0 text-warning-hover"
+                      aria-hidden="true"
+                    />
+                    <span className="flex min-w-0 flex-1 flex-col gap-1">
+                      <span className="truncate">{title}</span>
+                      <span className="line-clamp-2 text-xs font-normal text-control-light wrap-anywhere whitespace-normal">
+                        {prompt}
+                      </span>
+                    </span>
+                    <ArrowUpRight
+                      className="size-4 shrink-0 text-control-light"
+                      aria-hidden="true"
+                    />
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          </section>
+        </AgentPersistentPreview>
+      )}
+    </>
   );
 }

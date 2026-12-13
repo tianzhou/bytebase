@@ -14,9 +14,16 @@ import {
 import { useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
+import { agentControlIconSize } from "@/components/ui/styles.stylex";
 import { projectNamePrefix } from "@/lib/resourceName";
 import type { AgentPageResource } from "../logic/chatContext";
 import { isAgentSendShortcut } from "../logic/sendShortcut";
+import type { AgentSqlContextCapture } from "../logic/sqlEditorContext";
+import {
+  type AgentSqlStarterId,
+  getSqlEditorTemplateStarterIds,
+  SQL_EDITOR_TEMPLATE_STARTER_KEYS,
+} from "../logic/sqlEditorSuggestions";
 import type {
   AgentDraft,
   AgentResourceReference,
@@ -27,6 +34,12 @@ import { AgentAIConfigurationRecovery } from "./AgentAIConfigurationRecovery";
 import { AgentChatbox, AgentChatboxFooter } from "./AgentChatbox";
 import { AgentResourcePicker } from "./AgentResourcePicker";
 import { useAgentResourceDraft } from "./useAgentResourceDraft";
+import {
+  type AgentSqlSuggestionSource,
+  useSqlEditorSuggestions,
+} from "./useSqlEditorSuggestions";
+
+export type { AgentSqlStarterId } from "../logic/sqlEditorSuggestions";
 
 interface AgentContextualStartProps {
   page: AgentPageResource;
@@ -35,6 +48,10 @@ interface AgentContextualStartProps {
   maskingRuleEditor?: boolean;
   loading: boolean;
   canStart: boolean;
+  contextPending?: boolean;
+  sqlEditor?: AgentSqlContextCapture;
+  canCaptureSqlSelection?: boolean;
+  sqlSuggestionsEnabled?: boolean;
   hasCurrentChat: boolean;
   draft: AgentDraft;
   onDraftChange: (draft: AgentDraft) => void;
@@ -47,7 +64,9 @@ interface AgentContextualStartProps {
     prompt: string,
     reference?: AgentResourceReference,
     runMode?: AgentRunMode,
-    references?: AgentResourceReference[]
+    references?: AgentResourceReference[],
+    sqlStarter?: AgentSqlStarterId,
+    sqlSuggestionSource?: AgentSqlSuggestionSource
   ) => void;
   onContinue: () => void;
 }
@@ -59,6 +78,10 @@ export function AgentContextualStart({
   maskingRuleEditor = false,
   loading,
   canStart,
+  contextPending = false,
+  sqlEditor,
+  canCaptureSqlSelection = false,
+  sqlSuggestionsEnabled = false,
   hasCurrentChat,
   draft,
   onDraftChange,
@@ -70,7 +93,8 @@ export function AgentContextualStart({
   onStart,
   onContinue,
 }: AgentContextualStartProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const userEmail = useAgentStore((state) => state.userEmail);
   const composerRef = useRef<HTMLDivElement>(null);
   const sendWithEnter = useAgentStore(
     (state) => state.preferences.sendWithEnter
@@ -81,7 +105,8 @@ export function AgentContextualStart({
     page.kind === "plan" ||
     page.kind === "issue" ||
     (page.kind === "plan-create" && Boolean(page.databaseName));
-  const inputDisabled = !canStart || showAIConfigurationRecovery;
+  const inputDisabled =
+    !canStart || contextPending || showAIConfigurationRecovery;
   const resources = useAgentResourceDraft({
     draft,
     onDraftChange,
@@ -94,6 +119,7 @@ export function AgentContextualStart({
   });
   const canSend =
     canStart &&
+    !contextPending &&
     !showAIConfigurationRecovery &&
     (!requiresReference || (!loading && Boolean(reference))) &&
     !resources.hasInvalidReferences &&
@@ -228,6 +254,49 @@ export function AgentContextualStart({
       break;
   }
 
+  const sql = sqlEditor?.kind === "ready" ? sqlEditor.snapshot : undefined;
+  const sqlStarters = getSqlEditorTemplateStarterIds(
+    sqlEditor,
+    canCaptureSqlSelection
+  );
+  if (sqlEditor) heading = t("agent.contextual-start.sql-heading");
+  const canSuggestFromDatabase = Boolean(
+    sqlSuggestionsEnabled &&
+      sql?.connection &&
+      canStart &&
+      !contextPending &&
+      !showAIConfigurationRecovery &&
+      sqlStarters?.[0] === "explore-database"
+  );
+  const generatedSuggestions = useSqlEditorSuggestions({
+    enabled: canSuggestFromDatabase,
+    workspaceName: workspace?.name,
+    userEmail: userEmail ?? undefined,
+    connection: sql?.connection,
+    locale: i18n?.resolvedLanguage ?? i18n?.language ?? "en-US",
+  });
+  const suggestionsLoading =
+    canSuggestFromDatabase && generatedSuggestions.status === "loading";
+  const prompts: {
+    text: string;
+    starter?: AgentSqlStarterId;
+    source?: AgentSqlSuggestionSource;
+  }[] =
+    canSuggestFromDatabase && generatedSuggestions.status === "ready"
+      ? generatedSuggestions.questions.map((text) => ({
+          text,
+          starter: "database-question",
+          source: generatedSuggestions.source,
+        }))
+      : suggestionsLoading
+        ? []
+        : sqlStarters
+          ? sqlStarters.map((starter) => ({
+              text: t(SQL_EDITOR_TEMPLATE_STARTER_KEYS[starter]),
+              starter,
+            }))
+          : suggestions.map((text) => ({ text }));
+
   return (
     <div
       className="flex min-h-0 flex-1 flex-col"
@@ -254,20 +323,47 @@ export function AgentContextualStart({
               <div className="mt-4 text-xs font-medium text-control-light">
                 {t("agent.empty-chat.suggestions")}
               </div>
-              <div className="mt-2 divide-y divide-block-border border-y border-block-border">
+              <div
+                className="mt-2 divide-y divide-block-border border-y border-block-border"
+                aria-busy={suggestionsLoading || undefined}
+              >
+                {suggestionsLoading && (
+                  <div
+                    role="status"
+                    aria-label={t("common.loading")}
+                    className="divide-y divide-block-border"
+                  >
+                    {[0, 1, 2].map((row) => (
+                      <div
+                        key={row}
+                        aria-hidden="true"
+                        data-agent-sql-suggestion-placeholder
+                        className="flex h-11 items-center px-2"
+                      >
+                        <div className="flex w-full flex-col gap-1 motion-safe:animate-pulse">
+                          <div className="h-3 w-4/5 rounded-xs bg-control-bg-hover" />
+                          <div className="h-3 w-3/5 rounded-xs bg-control-bg-hover" />
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
                 {requiresReference && (
                   <Button
                     appearance="secondary"
                     size="sm"
-                    className="h-auto w-full min-w-0 justify-between rounded-xs py-1.5 text-left whitespace-normal hover:text-accent"
-                    disabled={!canStart || loading || !reference}
+                    className="h-auto min-h-7 w-full min-w-0 justify-between gap-1.5 rounded-xs py-1 text-left whitespace-normal wrap-anywhere hover:text-accent"
+                    disabled={
+                      !canStart || contextPending || loading || !reference
+                    }
                     onClick={() => onStart("", reference)}
                     data-agent-contextual-mention
                   >
                     <span className="min-w-0 flex-1 break-words">
                       {loading ? (
                         <LoaderCircle
-                          className="size-4 animate-spin"
+                          size={agentControlIconSize.compactLabel}
+                          className="animate-spin"
                           aria-label={t("common.loading")}
                         />
                       ) : (
@@ -275,26 +371,51 @@ export function AgentContextualStart({
                       )}
                     </span>
                     <ArrowUpRight
-                      className="size-4 shrink-0"
+                      size={agentControlIconSize.compactLabel}
+                      className="shrink-0"
                       aria-hidden="true"
                     />
                   </Button>
                 )}
-                {suggestions.map((suggestion) => (
+                {prompts.map(({ text, starter, source }) => (
                   <Button
-                    key={suggestion}
+                    key={source ? text : (starter ?? text)}
                     appearance="secondary"
                     size="sm"
-                    className="h-auto w-full min-w-0 justify-between rounded-xs py-1.5 text-left whitespace-normal hover:text-accent"
-                    disabled={!canStart || (requiresReference && !reference)}
-                    onClick={() => onStart(suggestion, reference)}
+                    className="h-auto min-h-7 w-full min-w-0 justify-between gap-1.5 rounded-xs py-1 text-left whitespace-normal wrap-anywhere hover:text-accent"
+                    disabled={
+                      !canStart ||
+                      contextPending ||
+                      (sqlEditor && showAIConfigurationRecovery) ||
+                      (requiresReference && !reference)
+                    }
+                    onClick={() =>
+                      source
+                        ? onStart(
+                            text,
+                            reference,
+                            "default",
+                            undefined,
+                            "database-question",
+                            source
+                          )
+                        : starter
+                          ? onStart(
+                              text,
+                              reference,
+                              "default",
+                              undefined,
+                              starter
+                            )
+                          : onStart(text, reference)
+                    }
                     data-agent-contextual-suggestion
+                    data-agent-sql-starter={starter}
                   >
-                    <span className="min-w-0 flex-1 break-words">
-                      {suggestion}
-                    </span>
+                    <span className="min-w-0 flex-1 break-words">{text}</span>
                     <ArrowUpRight
-                      className="size-4 shrink-0"
+                      size={agentControlIconSize.compactLabel}
+                      className="shrink-0"
                       aria-hidden="true"
                     />
                   </Button>
@@ -307,12 +428,18 @@ export function AgentContextualStart({
               {t("agent.contextual-start.active-request")}
             </p>
           )}
+          {contextPending && (
+            <p role="status" className="mt-4 text-sm text-control-light">
+              {t("common.loading")}
+            </p>
+          )}
           {hasCurrentChat && (
             <Button
               appearance="solid"
               size="sm"
-              className="mt-4"
+              className="mt-4 h-auto min-h-7 min-w-0 max-w-full gap-1.5 py-1 whitespace-normal wrap-anywhere"
               onClick={onContinue}
+              disabled={contextPending}
               data-agent-contextual-continue
             >
               {t("agent.contextual-start.continue-chat")}
@@ -334,6 +461,7 @@ export function AgentContextualStart({
               contextTitle={contextTitle}
               workspace={workspace}
               contextDisabled
+              contextReadOnly
               onSelectContext={() => false}
               chat={null}
               showEmptyUsage

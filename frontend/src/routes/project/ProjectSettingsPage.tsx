@@ -23,11 +23,19 @@ import { LabelListEditor } from "@/components/LabelListEditor";
 import { PermissionGuard } from "@/components/PermissionGuard";
 import { ResourceIdField } from "@/components/ResourceIdField";
 import { RouterLink } from "@/components/RouterLink";
+import {
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { ColorSwatchInput } from "@/components/ui/color-input";
+import { ConfirmationPopover } from "@/components/ui/confirmation-popover";
 import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog";
 import {
   FormControlRow,
+  FormError,
   FormField,
   FormFieldGroup,
   FormSection,
@@ -282,6 +290,10 @@ export function ProjectSettingsPage() {
     "archive" | "restore" | "delete" | null
   >(null);
   const [executing, setExecuting] = useState(false);
+  const executingRef = useRef(false);
+  const archiveAnchor = useRef<HTMLButtonElement>(null);
+  const [purgeTargetName, setPurgeTargetName] = useState<string>();
+  const [dangerError, setDangerError] = useState("");
 
   // -----------------------------------------------------------------------
   // Fetch on mount and when projectName changes
@@ -643,38 +655,56 @@ export function ProjectSettingsPage() {
   // -----------------------------------------------------------------------
   // Danger zone handlers
   // -----------------------------------------------------------------------
-  const handleDangerConfirm = useCallback(async () => {
-    if (!project || !dangerAction) return;
-    setExecuting(true);
-    try {
-      if (dangerAction === "archive") {
-        await useAppStore.getState().archiveProject(project);
-        pushNotification({
-          module: "bytebase",
-          style: "SUCCESS",
-          title: `${project.title || project.name} ${t("common.archived")}`,
-        });
-      } else if (dangerAction === "restore") {
-        await useAppStore.getState().restoreProject(project);
-        pushNotification({
-          module: "bytebase",
-          style: "SUCCESS",
-          title: `${project.title || project.name} ${t("common.restored")}`,
-        });
-      } else if (dangerAction === "delete") {
-        await useAppStore.getState().deleteProject(project.name);
-        pushNotification({
-          module: "bytebase",
-          style: "SUCCESS",
-          title: `${project.title || project.name} ${t("common.deleted")}`,
-        });
+  const handleDangerConfirm = useCallback(
+    async (action = dangerAction) => {
+      if (!project || !action || executingRef.current) return false;
+      if (
+        action === "delete" &&
+        (project.name !== purgeTargetName ||
+          isDefault ||
+          project.state !== State.DELETED ||
+          !hasPermission("bb.projects.delete"))
+      )
+        return false;
+      executingRef.current = true;
+      setExecuting(true);
+      setDangerError("");
+      try {
+        if (action === "archive") {
+          await useAppStore.getState().archiveProject(project);
+          pushNotification({
+            module: "bytebase",
+            style: "SUCCESS",
+            title: `${project.title || project.name} ${t("common.archived")}`,
+          });
+        } else if (action === "restore") {
+          await useAppStore.getState().restoreProject(project);
+          pushNotification({
+            module: "bytebase",
+            style: "SUCCESS",
+            title: `${project.title || project.name} ${t("common.restored")}`,
+          });
+        } else if (action === "delete") {
+          await useAppStore.getState().deleteProject(project.name);
+          pushNotification({
+            module: "bytebase",
+            style: "SUCCESS",
+            title: `${project.title || project.name} ${t("common.deleted")}`,
+          });
+        }
+        router.push({ name: PROJECT_V1_ROUTE_DASHBOARD });
+        setDangerAction(null);
+        return true;
+      } catch (error) {
+        setDangerError(error instanceof Error ? error.message : String(error));
+        return false;
+      } finally {
+        executingRef.current = false;
+        setExecuting(false);
       }
-      router.push({ name: PROJECT_V1_ROUTE_DASHBOARD });
-    } finally {
-      setExecuting(false);
-      setDangerAction(null);
-    }
-  }, [project, dangerAction, t]);
+    },
+    [project, purgeTargetName, isDefault, hasPermission, dangerAction, t]
+  );
 
   // Label validation errors (set by LabelListEditor via onErrorsChange)
   const [labelErrors, setLabelErrors] = useState<string[]>([]);
@@ -722,6 +752,7 @@ export function ProjectSettingsPage() {
   const canUpdatePolicies = hasPermission("bb.policies.update");
   const canDelete = hasPermission("bb.projects.delete");
   const canUndelete = hasPermission("bb.projects.undelete");
+  const canPurge = canDelete && !isDefault && project.state === State.DELETED;
 
   // -----------------------------------------------------------------------
   // Render
@@ -1167,6 +1198,7 @@ export function ProjectSettingsPage() {
                     })}
                   />
                   <Button
+                    ref={archiveAnchor}
                     appearance="outline"
                     disabled={!canDelete || executing}
                     onClick={() => setDangerAction("archive")}
@@ -1184,7 +1216,7 @@ export function ProjectSettingsPage() {
                   <Button
                     appearance="outline"
                     disabled={!canUndelete || executing}
-                    onClick={() => setDangerAction("restore")}
+                    onClick={() => void handleDangerConfirm("restore")}
                   >
                     {t("common.restore")}
                   </Button>
@@ -1203,14 +1235,21 @@ export function ProjectSettingsPage() {
                     })}
                   </span>
                 }
-                description={t("common.delete-resource-description", {
-                  name: project.title || project.name,
-                })}
+                description={
+                  project.state === State.ACTIVE && !isDefault
+                    ? t("project.settings.archive-before-delete")
+                    : t("common.delete-resource-description", {
+                        name: project.title || project.name,
+                      })
+                }
               />
               <Button
                 variant="destructive"
-                disabled={!canDelete || executing}
-                onClick={() => setDangerAction("delete")}
+                disabled={!canPurge || executing}
+                onClick={() => {
+                  setPurgeTargetName(project.name);
+                  setDangerAction("delete");
+                }}
               >
                 {t("common.delete")}
               </Button>
@@ -1310,31 +1349,54 @@ export function ProjectSettingsPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Danger Zone Confirmation Dialog */}
-      <Dialog
-        open={dangerAction !== null}
+      <ConfirmationPopover
+        open={dangerAction === "archive"}
         onOpenChange={(open) => {
           if (!open) setDangerAction(null);
         }}
+        anchor={archiveAnchor}
+        title={t("common.archive-resource", {
+          type: t("common.project"),
+        })}
+        description={t("project.settings.confirm-archive-project", {
+          name: project.title || project.name,
+        })}
+        confirmLabel={t("common.archive")}
+        onConfirm={() => handleDangerConfirm()}
       >
-        <DialogContent className="p-6 max-w-md">
-          <DialogTitle>
-            {dangerAction === "archive" && t("common.confirm-archive")}
-            {dangerAction === "restore" && t("project.settings.restore.title")}
-            {dangerAction === "delete" && t("common.confirm-delete")}
-          </DialogTitle>
-          <p className="text-sm text-control-light mt-2">
-            {dangerAction === "archive" &&
-              t("project.settings.confirm-archive-project", {
-                name: project.title || project.name,
-              })}
-            {dangerAction === "restore" &&
-              `${t("project.settings.restore.title")} '${project.title || project.name}'?`}
-            {dangerAction === "delete" &&
-              t("project.settings.confirm-delete-project", {
-                name: project.title || project.name,
-              })}
-          </p>
+        {dangerError && <FormError>{dangerError}</FormError>}
+      </ConfirmationPopover>
+      {dangerAction === null && dangerError && (
+        <FormError>{dangerError}</FormError>
+      )}
+      <AlertDialog
+        open={
+          dangerAction === "delete" &&
+          (canPurge || executing) &&
+          purgeTargetName === project.name
+        }
+        onOpenChange={(open) => {
+          if (!open && !executingRef.current) setDangerAction(null);
+        }}
+      >
+        <AlertDialogContent aria-busy={executing}>
+          <AlertDialogTitle className="break-words">
+            {t("project.settings.confirm-delete-project-title", {
+              name: project.title || project.name,
+            })}
+          </AlertDialogTitle>
+          <AlertDialogDescription
+            render={<div />}
+            className="flex flex-col gap-y-3"
+          >
+            <p>{t("project.settings.confirm-delete-project")}</p>
+            <ul className="list-disc pl-5 flex flex-col gap-y-1">
+              <li>{t("project.delete-impact.workspace-databases")}</li>
+              <li>{t("project.delete-impact.project-instances")}</li>
+            </ul>
+            <p>{t("project.delete-impact.connected-databases")}</p>
+          </AlertDialogDescription>
+          {dangerError && <FormError>{dangerError}</FormError>}
           <div className="mt-6 flex justify-end items-center gap-x-2">
             <Button
               appearance="outline"
@@ -1344,15 +1406,15 @@ export function ProjectSettingsPage() {
               {t("common.cancel")}
             </Button>
             <Button
-              variant={dangerAction === "delete" ? "destructive" : "default"}
-              onClick={handleDangerConfirm}
-              disabled={executing}
+              variant="destructive"
+              onClick={() => void handleDangerConfirm()}
+              disabled={executing || !canPurge}
             >
-              {t("common.confirm")}
+              {t("common.delete")}
             </Button>
           </div>
-        </DialogContent>
-      </Dialog>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

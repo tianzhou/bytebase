@@ -12,10 +12,11 @@ import (
 	"google.golang.org/protobuf/encoding/protojson"
 
 	"github.com/bytebase/bytebase/backend/common"
+	"github.com/bytebase/bytebase/backend/component/masker"
 	storepb "github.com/bytebase/bytebase/backend/generated-go/store"
 	"github.com/bytebase/bytebase/backend/store"
 
-	_ "github.com/bytebase/bytebase/backend/plugin/db/pg"
+	_ "github.com/bytebase/bytebase/backend/plugin/db/drivers"
 )
 
 func TestCreateWorkspaceInitializesDefaults(t *testing.T) {
@@ -62,7 +63,7 @@ func TestCreateWorkspaceInitializesDefaults(t *testing.T) {
 	require.NoError(t, err)
 	environments, ok := environmentSetting.Value.(*storepb.EnvironmentSetting)
 	require.True(t, ok)
-	require.Equal(t, []string{common.DefaultTestEnvironmentID, common.DefaultProdEnvironmentID}, []string{
+	require.Equal(t, []string{"test", "prod"}, []string{
 		environments.Environments[0].Id,
 		environments.Environments[1].Id,
 	})
@@ -71,6 +72,13 @@ func TestCreateWorkspaceInitializesDefaults(t *testing.T) {
 	project, err := stores.GetProject(ctx, &store.FindProjectMessage{Workspace: workspaceID, ResourceID: &defaultProjectID})
 	require.NoError(t, err)
 	require.NotNil(t, project)
+
+	maskingRulePolicy, err := stores.GetMaskingRulePolicy(ctx, workspaceID)
+	require.NoError(t, err)
+	require.Len(t, maskingRulePolicy.GetRules(), len(masker.DefaultMaskingRules()))
+	require.Equal(t, masker.DefaultMaskingRules()[0].GetId(), maskingRulePolicy.GetRules()[0].GetId())
+	last := len(masker.DefaultMaskingRules()) - 1
+	require.Equal(t, masker.DefaultMaskingRules()[last].GetCondition().GetExpression(), maskingRulePolicy.GetRules()[last].GetCondition().GetExpression())
 }
 
 // TestCreateWorkspaceSwitchesEveryReviewRuleOn pins that a new workspace has

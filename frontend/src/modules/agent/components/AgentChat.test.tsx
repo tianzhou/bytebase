@@ -1,7 +1,8 @@
 import { fireEvent, within } from "@testing-library/react";
 import { createInstance } from "i18next";
+import { isEqual } from "lodash-es";
 import type { ReactElement } from "react";
-import { act, useState } from "react";
+import { act, useEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import {
@@ -15,16 +16,25 @@ import {
 import enUS from "@/locales/en-US.json";
 import type { AccessGrantDraft } from "@/modules/sql-editor/model/accessGrantDraft";
 import { reactI18nextStub } from "@/test-utils/i18n";
+import { Engine } from "@/types/proto-es/v1/common_pb";
 import type { AgentApiAttempt } from "../logic/apiAttempt";
 import { agentApiExecutionEvidence } from "../logic/apiExecution";
 import type { RequestRoleDraft } from "../logic/deniedQueryAccess";
+import { DraftHandoffBlockedError } from "../logic/draftHandoffError";
 import { registerAgentExpressionTarget } from "../logic/expressionDraft";
 import { buildOutboundHistory } from "../logic/outboundHistory";
 import { acceptAgentResponseActions } from "../logic/responseActions";
+import type { AgentSqlEditorSnapshot } from "../logic/sqlEditorContext";
+import {
+  type AgentSqlEditorHost,
+  registerAgentSqlEditorHost,
+} from "../logic/sqlEditorHost";
+import { bindAgentSqlBlockActions } from "../logic/sqlResponse";
 import type {
   AgentActionReceipt,
   AgentChat as AgentChatRecord,
   AgentHandoff,
+  AgentMessage,
   AgentMessageMetadata,
 } from "../logic/types";
 import { createAgentStore, useAgentStore } from "../store/agent";
@@ -58,6 +68,9 @@ const mocks = vi.hoisted(() => ({
   wasDeniedQueryRequestDraftDelivered: vi.fn(),
   wasIssueCommentDraftDelivered: vi.fn(),
   getMaskingRuleDraft: vi.fn(),
+  getApprovalRuleDraft: vi.fn(),
+  revalidateApprovalRuleDraft: vi.fn(),
+  consumeApprovalRuleDraft: vi.fn(),
   getSemanticTypeDraft: vi.fn(),
   getMaskingRuleDraftSource: vi.fn(),
   revalidateMaskingRuleDraft: vi.fn(),
@@ -214,6 +227,20 @@ vi.mock("@/components/monaco/MonacoEditor", () => ({
   MonacoEditor: ({ content }: { content: string }) => <pre>{content}</pre>,
 }));
 
+vi.mock("@/components/monaco/DiffMonaco", () => ({
+  DiffMonaco: ({ original, modified, onReady }: import("@/components/monaco/DiffMonaco").DiffMonacoProps) => {
+    useEffect(() => {
+      onReady?.({} as never, {} as never);
+    }, [onReady]);
+    return (
+      <>
+        <textarea aria-label="Original SQL" value={original} readOnly />
+        <textarea aria-label="Proposed SQL" value={modified} readOnly />
+      </>
+    );
+  },
+}));
+
 vi.mock("../logic/semanticTypeDraft", () => ({
   getSemanticTypeDraft: mocks.getSemanticTypeDraft,
   getSemanticTypeDraftSource: () => undefined,
@@ -230,6 +257,12 @@ vi.mock("../logic/maskingRuleDraft", () => ({
   getMaskingRuleDraftSource: mocks.getMaskingRuleDraftSource,
   revalidateMaskingRuleDraft: mocks.revalidateMaskingRuleDraft,
   consumeMaskingRuleDraft: mocks.consumeMaskingRuleDraft,
+}));
+vi.mock("../logic/approvalRuleDraft", () => ({
+  getApprovalRuleDraft: mocks.getApprovalRuleDraft,
+  getApprovalRuleDraftSource: () => undefined,
+  revalidateApprovalRuleDraft: mocks.revalidateApprovalRuleDraft,
+  consumeApprovalRuleDraft: mocks.consumeApprovalRuleDraft,
 }));
 vi.mock("../logic/maskingExemptionDraft", () => ({
   getMaskingExemptionDraft: mocks.getMaskingExemptionDraft,
@@ -284,18 +317,126 @@ const renderIntoContainer = (element: ReactElement) => {
   };
 };
 
-const expectCompactPrimaryAction = (
+const expectPrimaryResponseAction = (
   action: Element | null,
   label: string,
-  icon = "arrow-up-right"
+  icon: string | null = "arrow-up-right"
 ) => {
-  expect(action).toHaveClass("min-h-7", "h-auto", "whitespace-normal", "text-xs", "text-accent", "max-w-full");
-  expect(action).not.toHaveClass("border", "h-7");
+  expect(action).toHaveClass("min-h-7", "h-auto", "px-2", "py-1", "gap-1.5", "whitespace-normal", "text-xs", "leading-4", "text-accent", "bg-accent/10", "max-w-full");
+  expect(action).not.toHaveClass("border", "h-7", "min-h-9", "text-sm");
   expect(action).toHaveAttribute("title", label);
   expect(action?.firstElementChild?.textContent).toBe(label);
   expect(action?.firstElementChild).toHaveClass("wrap-anywhere");
-  expect(action?.lastElementChild).toHaveClass(`lucide-${icon}`);
+  if (icon) {
+    expect(action?.lastElementChild).toHaveClass(`lucide-${icon}`);
+    expect(action?.lastElementChild).toHaveAttribute("width", "14");
+    expect(action?.lastElementChild).toHaveAttribute("height", "14");
+    expect(action?.lastElementChild).not.toHaveClass("size-4");
+  } else {
+    expect(action?.querySelector("svg")).toBeNull();
+  }
 };
+
+async function useEnglishSqlReviewLabels() {
+  const i18n = createInstance();
+  await i18n.init({
+    lng: "en-US",
+    fallbackLng: "en-US",
+    resources: { "en-US": { translation: enUS } },
+    interpolation: { escapeValue: false },
+  });
+  mocks.useTranslation.mockReturnValue({
+    t: (key: string, options?: Record<string, unknown>) => String(i18n.t(key, options)),
+    i18n: { language: "en-US" },
+  });
+}
+
+function prepareExecutionSqlResponse(
+  evidence: "execution-plan" | "query-error",
+  multiple = false,
+  markedIndexes = multiple ? [1, 2] : [0]
+) {
+  const store = useAgentStore.getState();
+  const chat = store.createChat({
+    context: "projects/demo",
+    workspaceName: "workspaces/demo",
+  });
+  const originalSql = "SELECT missing_column FROM accounts;";
+  const connection = {
+    project: "projects/demo",
+    database: "instances/main/databases/demo",
+    engine: Engine.POSTGRES,
+  };
+  const execution = { id: "execution", resultIndex: 0, resultCount: 1 };
+  const snapshot: AgentSqlEditorSnapshot = {
+    version: 1,
+    project: connection.project,
+    connection,
+    tab: { id: "sql-tab", mode: "SAVED_QUERY" },
+    attachment: evidence === "execution-plan"
+      ? {
+          kind: evidence, sql: originalSql, statement: originalSql, execution,
+          plan: { source: "Seq Scan on accounts", truncated: false, origin: "execution", executed: false },
+        }
+      : {
+          kind: evidence, sql: originalSql, statement: originalSql, execution,
+          error: { message: "Unknown column", truncated: false },
+        },
+    editorTarget: {
+      actor: "users/member@example.com",
+      workspace: "workspaces/demo",
+      hostId: "sql-host",
+      mountId: "sql-mount",
+      tabId: "sql-tab",
+      tabMode: "SAVED_QUERY",
+      modelUri: "file:///query.sql",
+      modelVersion: 3,
+      selection: { start: 0, end: 0, caret: 0 },
+      project: connection.project,
+      connection,
+    },
+  };
+  store.addMessage({
+    chatId: chat.id,
+    role: "user",
+    content: "Explain the selected execution",
+    metadata: { sqlEditor: snapshot },
+  });
+  const statements = multiple
+    ? ["SELECT 'example';", "SELECT account_id FROM accounts;", "SELECT account_id, status FROM accounts;"]
+    : ["SELECT account_id FROM accounts;"];
+  const message = store.addMessage({
+    chatId: chat.id,
+    role: "assistant",
+    content: `Proposed SQL:\n\n${statements.map((sql) => `\`\`\`sql\n${sql}\n\`\`\``).join("\n\n")}\n\nClosing guidance after every SQL proposal.`,
+    metadata: {
+      sqlEditor: snapshot,
+      runId: "execution-review-run",
+      sqlActionProvenance: {
+        version: 1, runId: "execution-review-run", runMode: "default", diagnostic: false,
+      },
+      actions: markedIndexes.map((blockIndex) => ({ kind: "sql-editor-block", blockIndex })),
+      handoff: { kind: "open-issue", issue: "projects/demo/issues/8" },
+    },
+  })!;
+  const sources = bindAgentSqlBlockActions(message, store.getMessages(chat.id));
+  expect(sources.map(({ blockIndex }) => blockIndex)).toEqual(markedIndexes);
+  const slot = document.createElement("div");
+  document.body.appendChild(slot);
+  const inspect = vi.fn<NonNullable<AgentSqlEditorHost["inspect"]>>((target) => ({
+    status: isEqual(target, snapshot.editorTarget) ? "ready" : "stale",
+  }));
+  const applySql = vi.fn<NonNullable<AgentSqlEditorHost["applySql"]>>(() => ({ status: "applied" }));
+  const unregister = registerAgentSqlEditorHost({
+    id: "sql-host", slot, mainColumn: slot, resizer: slot, paneRatio: 0.3,
+    inspect, applySql,
+    captureContext: () => ({ kind: "ready", snapshot }),
+  });
+  return {
+    store, chat, message, snapshot, originalSql, statements, sources, inspect, applySql,
+    dispose: () => { unregister(); slot.remove(); },
+  };
+}
 
 beforeEach(async () => {
   vi.stubGlobal("localStorage", createMockStorage());
@@ -349,6 +490,9 @@ beforeEach(async () => {
   mocks.wasIssueCommentDraftDelivered.mockReset();
   mocks.wasIssueCommentDraftDelivered.mockReturnValue(true);
   mocks.getMaskingRuleDraft.mockReset();
+  mocks.getApprovalRuleDraft.mockReset();
+  mocks.revalidateApprovalRuleDraft.mockReset();
+  mocks.consumeApprovalRuleDraft.mockReset();
   mocks.getMaskingRuleDraftSource.mockReset();
   mocks.revalidateMaskingRuleDraft.mockReset();
   mocks.consumeMaskingRuleDraft.mockReset();
@@ -365,6 +509,296 @@ afterEach(() => {
 });
 
 describe("AgentChat", () => {
+  describe("execution SQL review footer", () => {
+    test.each([
+      ["execution-plan", "agent.sql-review.review-rewrite"],
+      ["query-error", "agent.sql-review.review-correction"],
+    ] as const)("places accepted %s review after the complete answer, outside its Copy-only SQL block", (evidence, label) => {
+      const fixture = prepareExecutionSqlResponse(evidence);
+      const onRun = vi.fn();
+      const view = renderIntoContainer(<AgentChat onRun={onRun} />);
+      view.render();
+      try {
+        const answer = view.container.querySelector<HTMLElement>("[data-agent-answer]")!;
+        const footer = answer.querySelector<HTMLElement>("[data-agent-response-actions]");
+        expect(footer).not.toBeNull();
+        const review = within(footer!).getByRole("button", { name: label });
+        const closing = within(answer).getByText("Closing guidance after every SQL proposal.");
+        expect(closing.compareDocumentPosition(footer!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        const block = answer.querySelector<HTMLElement>("[data-agent-sql-block]")!;
+        expect(block).not.toContainElement(review);
+        expect(block.querySelector("[data-agent-sql-toolbar]")).toContainElement(
+          within(block).getByRole("button", { name: "agent.sql-block.copy" })
+        );
+        expect(within(block).getAllByRole("button")).toHaveLength(1);
+        for (const action of ["insert", "replace-selection", "run-query"]) {
+          expect(within(answer).queryByRole("button", { name: `agent.sql-block.${action}` })).toBeNull();
+        }
+        expect(fixture.applySql).not.toHaveBeenCalled();
+        expect(onRun).not.toHaveBeenCalled();
+      } finally {
+        view.unmount();
+        fixture.dispose();
+      }
+    });
+
+    test.each(["pending", "error", "archived", "legacy", "wrong-context"] as const)("does not expose execution review for a %s response", (state) => {
+      const fixture = prepareExecutionSqlResponse("query-error");
+      useAgentStore.setState((current) => ({
+        chats: current.chats.map((chat) => chat.id !== fixture.chat.id ? chat : {
+          ...chat,
+          ...(state === "archived" ? { archived: true } : {}),
+          ...(state === "wrong-context" ? { context: "projects/another" } : {}),
+          ...(state === "legacy" ? { legacySqlImport: { version: 1 as const, readOnly: true as const, sourceId: "legacy-sql", instance: "", database: "" } } : {}),
+        }),
+        messagesByChatId: {
+          ...current.messagesByChatId,
+          [fixture.chat.id]: current.getMessages(fixture.chat.id).map((message) => message.id !== fixture.message.id ? message : {
+            ...message,
+            metadata: {
+              ...message.metadata,
+              ...(state === "pending" ? { pending: true } : {}),
+              ...(state === "error" ? { error: "The provider failed" } : {}),
+            },
+          }),
+        },
+      }));
+      const view = renderIntoContainer(<AgentChat />);
+      view.render();
+      try {
+        expect(within(view.container).queryByRole("button", { name: "agent.sql-review.review-correction" })).toBeNull();
+        expect(fixture.applySql).not.toHaveBeenCalled();
+      } finally {
+        view.unmount();
+        fixture.dispose();
+      }
+    });
+
+    test.each(["execution-plan", "query-error"] as const)("does not promote unmarked %s SQL into a review proposal", (evidence) => {
+      const fixture = prepareExecutionSqlResponse(evidence, false, []);
+      const view = renderIntoContainer(<AgentChat />);
+      view.render();
+      try {
+        expect(view.container.querySelector("[data-agent-response-actions] button")).toBeNull();
+        const block = view.container.querySelector<HTMLElement>("[data-agent-sql-block]")!;
+        expect(within(block).getAllByRole("button")).toHaveLength(1);
+        expect(within(block).getByRole("button", { name: "agent.sql-block.copy" })).toBeEnabled();
+        expect(fixture.applySql).not.toHaveBeenCalled();
+      } finally {
+        view.unmount();
+        fixture.dispose();
+      }
+    });
+
+    test.each([
+      ["execution-plan", "Review rewrite"],
+      ["query-error", "Review SQL fix"],
+    ] as const)("numbers accepted %s proposals by fence index and reviews the chosen SQL 3", async (evidence, label) => {
+      await useEnglishSqlReviewLabels();
+      const fixture = prepareExecutionSqlResponse(evidence, true);
+      const view = renderIntoContainer(<AgentChat />);
+      document.body.appendChild(view.container);
+      view.render();
+      try {
+        const answer = view.container.querySelector<HTMLElement>("[data-agent-answer]")!;
+        const blocks = answer.querySelectorAll<HTMLElement>("[data-agent-sql-block]");
+        expect(blocks).toHaveLength(3);
+        expect(blocks[0].querySelector("[data-agent-sql-toolbar]")).not.toHaveTextContent("SQL 1");
+        expect(blocks[1].querySelector("[data-agent-sql-toolbar]")).toHaveTextContent("SQL 2");
+        expect(blocks[2].querySelector("[data-agent-sql-toolbar]")).toHaveTextContent("SQL 3");
+        const footer = answer.querySelector<HTMLElement>("[data-agent-response-actions]")!;
+        expect(within(footer).queryByRole("button", { name: `${label} (SQL 1)` })).toBeNull();
+        expect(within(footer).getByRole("button", { name: `${label} (SQL 2)` })).toBeEnabled();
+        await act(async () => fireEvent.click(within(footer).getByRole("button", { name: `${label} (SQL 3)` })));
+        const dialog = within(document.body).getByRole("dialog", { name: `${label} (SQL 3)` });
+        expect(await within(dialog).findByRole("textbox", { name: "Original SQL" })).toHaveValue("SELECT missing_column FROM accounts;");
+        expect(within(dialog).getByRole("textbox", { name: "Proposed SQL" })).toHaveValue("SELECT account_id, status FROM accounts;");
+        expect(fixture.applySql).not.toHaveBeenCalled();
+        await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "Apply to editor" })));
+        expect(fixture.applySql).toHaveBeenCalledExactlyOnceWith({
+          target: fixture.snapshot.editorTarget,
+          sql: "SELECT account_id, status FROM accounts;",
+          mode: "replace-statement",
+          originalSql: "SELECT missing_column FROM accounts;",
+        });
+      } finally {
+        view.unmount();
+        view.container.remove();
+        fixture.dispose();
+      }
+    });
+
+    test("preserves applied footer feedback and the other footer action across parent and store renders", async () => {
+      const fixture = prepareExecutionSqlResponse("query-error");
+      function Host() {
+        const [revision, setRevision] = useState(0);
+        return <><button onClick={() => setRevision((value) => value + 1)}>Refresh response host</button><AgentChat className={`response-host-${revision}`} /></>;
+      }
+      const view = renderIntoContainer(<Host />);
+      document.body.appendChild(view.container);
+      view.render();
+      try {
+        const footer = view.container.querySelector<HTMLElement>("[data-agent-response-actions]")!;
+        expect(footer).not.toBeNull();
+        const otherAction = footer.querySelector("[data-agent-action-open]");
+        expect(otherAction).not.toBeNull();
+        await act(async () => fireEvent.click(within(footer).getByRole("button", { name: "agent.sql-review.review-correction" })));
+        const dialog = within(document.body).getByRole("dialog", { name: "agent.sql-review.review-correction" });
+        await within(dialog).findByRole("textbox", { name: "Proposed SQL" });
+        await act(async () => fireEvent.click(within(dialog).getByRole("button", { name: "agent.sql-review.apply" })));
+        const feedback = within(footer).getByRole("status");
+        expect(feedback).toHaveTextContent("agent.sql-review.applied");
+        expect(feedback).toHaveTextContent("agent.sql-review.not-run");
+        fireEvent.click(within(view.container).getByRole("button", { name: "Refresh response host" }));
+        act(() => fixture.store.addMessage({ chatId: fixture.chat.id, role: "assistant", content: "A later response." }));
+        const updatedFooter = view.container.querySelector<HTMLElement>("[data-agent-response-actions]")!;
+        expect(within(updatedFooter).getByRole("status")).toBe(feedback);
+        expect(updatedFooter.querySelector("[data-agent-action-open]")).toBe(otherAction);
+        expect(within(updatedFooter).queryByRole("button", { name: "agent.sql-review.review-correction" })).toBeNull();
+        expect(fixture.applySql).toHaveBeenCalledOnce();
+      } finally {
+        view.unmount();
+        view.container.remove();
+        fixture.dispose();
+      }
+    });
+  });
+
+  test("preserves SQL block feedback when its parent rerenders", async () => {
+    const store = useAgentStore.getState();
+    const chat = store.ensureCurrentChat();
+    store.addMessage({ chatId: chat.id, role: "user", content: "Show SQL" });
+    store.addMessage({
+      chatId: chat.id,
+      role: "assistant",
+      content: "```sql\nSELECT 1;\n```",
+    });
+    function Host() {
+      const [revision, setRevision] = useState(0);
+      return (
+        <>
+          <button onClick={() => setRevision((value) => value + 1)}>
+            Refresh host
+          </button>
+          <AgentChat className={`host-revision-${revision}`} />
+        </>
+      );
+    }
+    const view = renderIntoContainer(<Host />);
+    view.render();
+    try {
+      const copy = within(view.container).getByRole("button", {
+        name: "agent.sql-block.copy",
+      });
+      await act(async () => copy.click());
+      expect(copy.querySelector(".lucide-check")).not.toBeNull();
+
+      fireEvent.click(
+        within(view.container).getByRole("button", { name: "Refresh host" })
+      );
+      const updatedCopy = within(view.container).getByRole("button", {
+        name: "agent.sql-block.copy",
+      });
+      expect(updatedCopy).toBe(copy);
+      expect(updatedCopy.querySelector(".lucide-check")).not.toBeNull();
+
+      act(() => {
+        store.addMessage({
+          chatId: chat.id,
+          role: "assistant",
+          content: "```sql\nSELECT 1;\n```",
+        });
+      });
+      const copies = within(view.container).getAllByRole("button", {
+        name: "agent.sql-block.copy",
+      });
+      expect(copies[0]).toBe(copy);
+      expect(copies[0].querySelector(".lucide-check")).not.toBeNull();
+      expect(copies[1].querySelector(".lucide-copy")).not.toBeNull();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test("selected imported chat uses shared Markdown and stays read-only even after unarchive", async () => {
+    const active = useAgentStore.getState().ensureCurrentChat();
+    useAgentStore.getState().addMessage({chatId:active.id,role:"user",content:"Other private chat"});
+    const chat = {...active,id:"legacy", archived:false,legacySqlImport:{version:1 as const,readOnly:true as const,sourceId:"old",instance:"",database:""}};
+    const messages: AgentMessage[] = [
+      {chatId:"legacy",id:"u",role:"user",createdTs:1,content:"Past question"},
+      {chatId:"legacy",id:"a",role:"assistant",createdTs:2,content:"```sql\nSELECT 1;\n```",toolCalls:[{id:"unsafe-tool",name:"call_api",arguments:"{}"}],metadata:{legacySqlStatus:"LOADING",error:"Source failure",actions:[{kind:"continue",prompt:"Unsafe follow-up"}]}}
+    ];
+    useAgentStore.setState((state) => ({
+      chats: [...state.chats, chat], currentChatId: chat.id,
+      messagesByChatId: { ...state.messagesByChatId, [chat.id]: messages },
+    }));
+    const onRun = vi.fn();
+    const onRetry = vi.fn();
+    const onResend = vi.fn();
+    const onContinueAction = vi.fn();
+    const view=renderIntoContainer(<AgentChat onRun={onRun} onRetry={onRetry} onResend={onResend} onContinueAction={onContinueAction}/>);
+    view.render();
+    try{
+      expect(view.container.textContent).toContain("Past question");
+      expect(view.container.textContent).not.toContain("Other private chat");
+      expect(view.container.textContent).toContain("agent.interrupted");
+      expect(view.container.textContent).toContain("Source failure");
+      expect(view.container.querySelector("[data-agent-user-message]")).not.toBeNull();
+      expect(view.container.querySelector("[data-agent-answer] pre")).not.toBeNull();
+      expect(view.container.querySelector('[aria-label="agent.resend-message"]')).toBeNull();
+      const actions = within(view.container).getByRole("group",{name:"agent.sql-block.actions"});
+      expect(within(actions).getAllByRole("button")).toHaveLength(1);
+      const copy = within(actions).getByRole("button",{name:"agent.sql-block.copy"});
+      await act(async () => copy.click());
+      expect(mocks.writeTextToClipboard).toHaveBeenCalledExactlyOnceWith("SELECT 1;");
+      expect(view.container.textContent).not.toContain("Unsafe follow-up");
+      expect(view.container.textContent).not.toContain("call_api");
+      expect(onRun).not.toHaveBeenCalled();
+      expect(onRetry).not.toHaveBeenCalled();
+      expect(onResend).not.toHaveBeenCalled();
+      expect(onContinueAction).not.toHaveBeenCalled();
+      act(() => useAgentStore.getState().setCurrentChat(active.id));
+      expect(view.container.textContent).toContain("Other private chat");
+      expect(view.container.textContent).not.toContain("Past question");
+    }finally{view.unmount();}
+  });
+  test("keeps each complete unmarked SQL block copyable inside its answer, not beside Ask next", async () => {
+    const store = useAgentStore.getState();
+    const chat = store.ensureCurrentChat();
+    store.addMessage({ chatId: chat.id, role: "user", content: "Show examples" });
+    store.addMessage({
+      chatId: chat.id,
+      role: "assistant",
+      content: "Examples:\n\n```sql\r\n  SELECT 1;  \r\n```\n\n```sql\nSELECT 2;\n```\n\n> ```sql\n> SELECT 3;\n> ```",
+      metadata: { actions: [{ kind: "continue", prompt: "What next?" }] },
+    });
+    const onRun = vi.fn();
+    const view = renderIntoContainer(<AgentChat onRun={onRun} />);
+    view.render();
+    try {
+      const answer = view.container.querySelector<HTMLElement>("[data-agent-answer]")!;
+      const blocks = answer.querySelectorAll<HTMLElement>("[data-agent-sql-block]");
+      expect(blocks).toHaveLength(2);
+      expect(answer.querySelectorAll("pre")).toHaveLength(3);
+      for (const block of blocks) {
+        expect(block.querySelector("pre")).not.toBeNull();
+        const actions = within(block).getByRole("group", { name: "agent.sql-block.actions" });
+        const copy = within(actions).getByRole("button", { name: "agent.sql-block.copy" });
+        await act(async () => copy.click());
+        expect(within(actions).getAllByRole("button")).toHaveLength(1);
+      }
+      expect(mocks.writeTextToClipboard.mock.calls).toEqual([
+        ["  SELECT 1;  "],
+        ["SELECT 2;"],
+      ]);
+      expect(answer.querySelector("[data-agent-message-timestamp], [data-agent-follow-up]")).toBeNull();
+      expect(view.container.querySelector("[data-agent-follow-up]")).not.toBeNull();
+      expect(onRun).not.toHaveBeenCalled();
+    } finally {
+      view.unmount();
+    }
+  });
+
   test.each([1, 2])("keeps %i saved receipts in the action group instead of reopening their drafts", (count) => {
     const store = useAgentStore.getState();
     const chat = store.createChat({ context: "workspaces/demo", workspaceName: "workspaces/demo" });
@@ -397,6 +831,7 @@ describe("AgentChat", () => {
     const { container, render, unmount } = renderIntoContainer(<AgentChat />);
     render();
     const group = container.querySelector("[data-agent-action-group]");
+    expect(group).toHaveClass("justify-start");
     expect(group?.querySelectorAll("[data-agent-action-receipt]")).toHaveLength(count);
     expect(group?.querySelectorAll("[data-agent-action-check-receipt]")).toHaveLength(count);
     for (let index = 0; index < count; index++) {
@@ -408,21 +843,22 @@ describe("AgentChat", () => {
     unmount();
   });
 
-  test("offers a diagnostic SQL fix review without preparing or applying on render", async () => {
+  test("explains a missing diagnostic SQL source without offering a dead-end review", () => {
     const store = useAgentStore.getState();
     const resource = { kind: "plan" as const, name: "projects/sample/plans/9", project: "projects/sample", label: "projects/sample/plans/9" };
     const chat = store.createChat({ context: resource.project, capability: { kind: "diagnostic", resource } });
     store.addMessage({ chatId: chat.id, role: "assistant", content: "Review the SQL suggestion.", metadata: { actions: [{ kind: "review-sql-fix", draftId: "missing-local-source" }] } });
     const { container, render, unmount } = renderIntoContainer(<AgentChat />);
     render();
-    const button = container.querySelector<HTMLButtonElement>("[data-agent-action-review-sql-fix]");
-    expectCompactPrimaryAction(button, "agent.sql-fix.review");
-    expect(document.querySelector("[role=dialog]")).toBeNull();
-    await act(async () => button?.click());
-    expect(document.querySelector("[role=dialog]")?.textContent).toContain("agent.sql-fix.original-unavailable");
-    expect(mocks.applyPlanDraftToCurrent).not.toHaveBeenCalled();
-    expect(mocks.routerPush).not.toHaveBeenCalled();
-    unmount();
+    try {
+      expect(container).toHaveTextContent("agent.sql-fix.original-unavailable");
+      expect(container.querySelector("[data-agent-action-review-sql-fix], [data-agent-action-recover-sql-fix], [data-agent-action-view-sql-fix]")).toBeNull();
+      expect(document.querySelector("[role=dialog]")).toBeNull();
+      expect(mocks.applyPlanDraftToCurrent).not.toHaveBeenCalled();
+      expect(mocks.routerPush).not.toHaveBeenCalled();
+    } finally {
+      unmount();
+    }
   });
 
   test("does not turn a forged SQL fix action in a normal chat into a handoff", () => {
@@ -475,7 +911,7 @@ describe("AgentChat", () => {
     const { container, render, unmount } = renderIntoContainer(<AgentChat />);
     render();
     try {
-      const buttons = container.querySelectorAll<HTMLButtonElement>('button[aria-label="common.copy"]');
+      const buttons = container.querySelectorAll<HTMLButtonElement>('button[aria-label="common.copy-message"]');
       expect(buttons).toHaveLength(2);
       await act(async () => buttons[0].click());
       await act(async () => buttons[1].click());
@@ -497,16 +933,19 @@ describe("AgentChat", () => {
     render();
     try {
       const footer = container.querySelector("[data-agent-message-actions]");
-      const copy = footer?.querySelector('button[aria-label="common.copy"]');
+      const copy = footer?.querySelector('button[aria-label="common.copy-message"]');
       const resend = footer?.querySelector('button[aria-label="agent.resend-message"]');
       const timestamp = footer?.querySelector("[data-agent-message-timestamp]");
       expect(copy).not.toBeNull();
       expect(resend).not.toBeNull();
-      expect(footer).toHaveClass("mt-1", "flex", "items-center", "justify-end", "gap-0");
+      expect(footer).toHaveClass("mt-1", "flex", "items-center", "justify-end", "gap-2");
       expect(footer?.lastElementChild).toBe(timestamp);
       expect(copy?.compareDocumentPosition(resend!)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
-      expect(copy).toHaveClass("h-6", "px-1.5");
-      expect(resend).toHaveClass("h-6", "px-1.5");
+      for (const button of [copy, resend]) {
+        expect(button).toHaveClass("h-7", "text-control", "hover:bg-control-bg");
+        expect(button?.querySelector("svg")).toHaveAttribute("width", "16");
+        expect(button?.querySelector("svg")).toHaveAttribute("height", "16");
+      }
       expect(timestamp).not.toHaveClass("mt-1");
       const assistantTimestamp = container.querySelectorAll("[data-agent-message-timestamp]")[1];
       expect(assistantTimestamp).toHaveClass("mt-1");
@@ -528,7 +967,7 @@ describe("AgentChat", () => {
       const { container, render, unmount } = renderIntoContainer(<AgentChat onResend={vi.fn()} />);
       render();
       try {
-        const copy = container.querySelector<HTMLButtonElement>('button[aria-label="common.copy"]');
+        const copy = container.querySelector<HTMLButtonElement>('button[aria-label="common.copy-message"]');
         expect(copy).not.toBeNull();
         expect(copy).not.toBeDisabled();
         await act(async () => copy?.click());
@@ -538,6 +977,56 @@ describe("AgentChat", () => {
       }
     }
   );
+
+  test("keeps malformed SQL context readable and copyable without Resend", () => {
+    const store = useAgentStore.getState();
+    const chat = store.ensureCurrentChat();
+    store.addMessage({
+      chatId: chat.id,
+      role: "user",
+      content: "Historical SQL question",
+      metadata: { sqlEditorContextInvalid: true },
+    });
+    const onResend = vi.fn();
+    const view = renderIntoContainer(<AgentChat onResend={onResend} />);
+    view.render();
+    try {
+      expect(view.container.textContent).toContain("Historical SQL question");
+      const resend = view.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="agent.resend-message"]'
+      );
+      expect(resend).toBeDisabled();
+      act(() => resend?.click());
+      expect(onResend).not.toHaveBeenCalled();
+      expect(view.container.querySelector('button[aria-label="common.copy-message"]')).toBeEnabled();
+    } finally {
+      view.unmount();
+    }
+  });
+
+  test("does not offer to resend or retry a deterministic SQL execution root", () => {
+    const store = useAgentStore.getState();
+    const chat = store.ensureCurrentChat();
+    store.addMessage({
+      chatId: chat.id,
+      role: "user",
+      content: "Run query",
+      metadata: { sqlExecutionAction: true },
+    });
+    store.setChatStatus(chat.id, "error", { lastError: "Could not run query" });
+    const view = renderIntoContainer(
+      <AgentChat onResend={vi.fn()} onRetry={vi.fn()} />
+    );
+    view.render();
+    try {
+      expect(view.container.textContent).toContain("Run query");
+      expect(view.container.querySelector('button[aria-label="agent.resend-message"]')).toBeNull();
+      expect(within(view.container).queryByRole("button", { name: "agent.retry-last-chat-turn" })).toBeNull();
+      expect(view.container.querySelector('button[aria-label="common.copy-message"]')).toBeEnabled();
+    } finally {
+      view.unmount();
+    }
+  });
 
   test("resends each user message by its original ID without changing the draft", () => {
     const store = useAgentStore.getState();
@@ -664,7 +1153,7 @@ describe("AgentChat", () => {
       ).toBeNull();
       expect(container.querySelector("[data-agent-follow-up]")).toBeNull();
       const copy = container.querySelector<HTMLButtonElement>(
-        '[aria-label="common.copy"]'
+        '[aria-label="common.copy-message"]'
       );
       expect(copy).not.toBeNull();
       expect(copy).not.toBeDisabled();
@@ -752,7 +1241,10 @@ describe("AgentChat", () => {
     const { container, render, unmount } = renderIntoContainer(<AgentChat />);
     render();
     try {
-      expect(container.querySelector(selector)).not.toBeNull();
+      const action = container.querySelector(selector);
+      expect(action).not.toBeNull();
+      expect(action?.closest("[data-agent-action-group]")).toHaveClass("justify-start");
+      expect(action?.closest("[data-agent-action-group]")).not.toHaveClass("justify-end");
       act(() => store.archiveChat(chat.id));
       expect(container.querySelector(selector)).toBeNull();
       expect(container.textContent).toContain("Review the answer.");
@@ -822,8 +1314,10 @@ describe("AgentChat", () => {
         '[role="alert"] [data-agent-retry]'
       );
       expect(retry?.textContent).toBe("agent.retry-last-chat-turn");
-      expect(retry?.querySelector(".lucide-rotate-ccw")).not.toBeNull();
-      expect(retry).toHaveClass("max-w-full", "whitespace-normal", "wrap-anywhere");
+      expect(retry?.firstElementChild).toHaveTextContent("agent.retry-last-chat-turn");
+      expect(retry?.lastElementChild).toHaveClass("lucide-refresh-cw", "shrink-0");
+      expect(retry?.lastElementChild).toHaveAttribute("width", "14");
+      expect(retry).toHaveClass("h-auto", "min-h-7", "px-2", "py-1", "text-xs", "leading-4", "gap-1.5", "bg-transparent", "border", "max-w-full", "whitespace-normal", "wrap-anywhere");
       const footer = container.querySelector("[data-agent-error-actions]");
       expect(footer).toContainElement(retry);
       expect(footer).not.toContainElement(container.querySelector("[data-agent-error-details]"));
@@ -1280,6 +1774,27 @@ describe("AgentChat", () => {
     unmount();
   });
 
+  test("renders a prepared approval draft as an unsaved member-clicked native action", () => {
+    const store = useAgentStore.getState();
+    const chat = store.createChat({ context: "workspaces/demo", workspaceName: "workspaces/demo" });
+    const draft = { source: 1, title: "Production approval", description: "Review before saving", condition: 'resource.environment_id == "prod"', roles: ["roles/workspaceDBA"], noApprovalRequired: false, baseline: "internal baseline" };
+    mocks.getApprovalRuleDraft.mockReturnValue(draft);
+    store.addMessage({ chatId: chat.id, role: "assistant", content: "Review the new approval rule.", metadata: { actions: acceptAgentResponseActions(undefined, [], undefined, [], [], [], ["approval-1"]) } });
+    const { container, render, unmount } = renderIntoContainer(<AgentChat />);
+    render();
+    const button = container.querySelector<HTMLButtonElement>("[data-agent-action-draft-approval-rule]");
+    expect(button?.textContent).toContain("agent.approval-rule-draft.open");
+    expect(button?.disabled).toBe(false);
+    expect(container.textContent).toContain(draft.title);
+    expect(container.textContent).toContain("agent.approval-rule-draft.unsaved");
+    expect(container.textContent).not.toContain(draft.baseline);
+    expect(mocks.getApprovalRuleDraft).toHaveBeenCalledWith("approval-1", { workspaceName: "workspaces/demo", userName: "users/member@example.com", chatId: chat.id });
+    expect(mocks.routerPush).not.toHaveBeenCalled();
+    expect(mocks.revalidateApprovalRuleDraft).not.toHaveBeenCalled();
+    expect(mocks.consumeApprovalRuleDraft).not.toHaveBeenCalled();
+    unmount();
+  });
+
   test("renders an actionable prepared masking draft when the model omits its action", () => {
     const store = useAgentStore.getState();
     const chat = store.createChat({ context: "workspaces/demo", workspaceName: "workspaces/demo" });
@@ -1333,17 +1848,20 @@ describe("AgentChat", () => {
     expect(selectorButton?.textContent).toContain(
       "cel.agent-help.apply-selector"
     );
-    expectCompactPrimaryAction(
+    expectPrimaryResponseAction(
       selectorButton,
       "cel.agent-help.apply-selector",
-      "file-pen-line"
+      null
     );
-    expectCompactPrimaryAction(
-      container.querySelector('[data-agent-expression-draft="raw"]'),
-      "cel.agent-help.apply-raw",
-      "file-pen-line"
-    );
-    expect(selectorButton?.parentElement).toHaveClass("justify-end", "flex-wrap", "w-full", "gap-2");
+    const rawButton = container.querySelector('[data-agent-expression-draft="raw"]');
+    expect(rawButton).toHaveClass("border", "bg-transparent", "text-control", "min-h-7", "px-2", "py-1", "gap-1.5", "text-xs", "leading-4");
+    expect(rawButton).not.toHaveClass("bg-accent/10", "bg-control-bg");
+    expect(rawButton).toHaveAttribute("title", "cel.agent-help.apply-raw");
+    expect(rawButton?.firstElementChild?.textContent).toBe("cel.agent-help.apply-raw");
+    expect(rawButton?.firstElementChild).toHaveClass("wrap-anywhere");
+    expect(rawButton?.querySelector("svg")).toBeNull();
+    expect(rawButton?.parentElement?.querySelectorAll("[data-agent-primary-action]")).toHaveLength(1);
+    expect(selectorButton?.parentElement).toHaveClass("justify-start", "flex-wrap", "w-full", "gap-2");
     expect(selectorButton).not.toHaveClass("-ml-2");
     expect(
       container.querySelector('[data-agent-expression-draft="raw"]')
@@ -1362,7 +1880,7 @@ describe("AgentChat", () => {
     expect(useAgentStore.getState().minimized).toBe(true);
     expect(useAgentStore.getState().currentChatId).toBe(chat.id);
     expect(store.getMessages(chat.id)).toHaveLength(1);
-    expectCompactPrimaryAction(
+    expectPrimaryResponseAction(
       selectorButton,
       "cel.agent-help.applied-selector",
       "check"
@@ -1420,13 +1938,14 @@ describe("AgentChat", () => {
     unmount();
   });
 
-  test("keeps a rejected selector draft available for a raw CEL retry", async () => {
+  test("blocks an unsupported selector while preserving the raw CEL alternative", async () => {
     const store = useAgentStore.getState();
     const chat = store.createChat({ context: "projects/sample" });
     const expression = 'resource.table_name.lowerAscii().contains("test")';
-    const apply = vi.fn(async (_expression: string, mode: "selector" | "raw") =>
-      mode === "raw"
-    );
+    const apply = vi.fn(async (_expression: string, mode: "selector" | "raw") => {
+      if (mode === "selector") throw new DraftHandoffBlockedError("Unsupported selector");
+      return true;
+    });
     const unregister = registerAgentExpressionTarget(chat.id, apply);
     store.addMessage({
       chatId: chat.id,
@@ -1446,7 +1965,7 @@ describe("AgentChat", () => {
     await act(async () => selectorButton?.click());
 
     expect(apply).toHaveBeenNthCalledWith(1, expression, "selector");
-    expect(selectorButton?.disabled).toBe(false);
+    expect(selectorButton?.disabled).toBe(true);
     expect(useAgentStore.getState().minimized).toBe(false);
     expect(rawButton?.disabled).toBe(false);
     expect(container.querySelector('[role="alert"]')?.textContent).toBe(
@@ -1459,15 +1978,144 @@ describe("AgentChat", () => {
 
     expect(apply).toHaveBeenNthCalledWith(2, expression, "raw");
     expect(rawButton?.textContent).toBe("cel.agent-help.applied-raw");
-    expectCompactPrimaryAction(rawButton, "cel.agent-help.applied-raw", "check");
+    expect(rawButton).toHaveClass("bg-transparent", "border");
+    expect(rawButton?.lastElementChild).toHaveClass("lucide-check");
     expect(rawButton?.disabled).toBe(true);
     expect(useAgentStore.getState().minimized).toBe(true);
     expect(selectorButton?.disabled).toBe(true);
     expect(container.querySelector('[role="alert"]')).toBeNull();
     expect(container.textContent).not.toContain("cel.agent-help.applied-selector");
+    unmount();
+    const reopened = renderIntoContainer(<AgentChat />);
+    reopened.render();
+    expect(reopened.container.querySelector('[data-agent-expression-draft="selector"]')).toBeDisabled();
+    expect(reopened.container.querySelector('[role="alert"]')).toHaveTextContent("cel.agent-help.invalid");
+    act(() => unregister());
+    reopened.unmount();
+  });
+
+  test("retries a temporary CEL failure without blocking the other mode", async () => {
+    const store = useAgentStore.getState();
+    const chat = store.createChat({ context: "projects/sample" });
+    const expression = 'resource.table_name == "test"';
+    const apply = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const unregister = registerAgentExpressionTarget(chat.id, apply);
+    store.addMessage({ chatId: chat.id, role: "assistant", content: `\`\`\`cel\n${expression}\n\`\`\`` });
+    useAgentStore.setState({ visible: true, minimized: false });
+    const { container, render, unmount } = renderIntoContainer(<AgentChat />);
+    render();
+    const selector = () => container.querySelector<HTMLButtonElement>('[data-agent-expression-draft="selector"]')!;
+    const raw = () => container.querySelector<HTMLButtonElement>('[data-agent-expression-draft="raw"]')!;
+    await act(async () => selector().click());
+    expect(selector()).toBeEnabled();
+    expect(selector()).toHaveTextContent("cel.agent-help.retry-selector");
+    expect(raw()).toBeEnabled();
+    expect(raw()).toHaveTextContent("cel.agent-help.apply-raw");
+    expect(container.querySelector('[role="alert"]')).toHaveTextContent("agent.draft-handoff.retry-hint");
+    await act(async () => selector().click());
+    expect(apply).toHaveBeenCalledTimes(2);
+    expect(selector()).toBeDisabled();
+    expect(selector()).toHaveTextContent("cel.agent-help.applied-selector");
+    expect(container.querySelector('[role="alert"]')).toBeNull();
     act(() => unregister());
     unmount();
   });
+
+  test("keeps retry labels scoped to the failed CEL mode", async () => {
+    const store = useAgentStore.getState();
+    const chat = store.createChat({ context: "projects/sample" });
+    const apply = vi.fn(async (_expression: string, mode: "selector" | "raw") => {
+      if (mode === "selector") throw new DraftHandoffBlockedError("Unsupported selector");
+      return false;
+    });
+    const unregister = registerAgentExpressionTarget(chat.id, apply);
+    store.addMessage({ chatId: chat.id, role: "assistant", content: "```cel\ntrue\n```" });
+    const { container, render, unmount } = renderIntoContainer(<AgentChat />);
+    render();
+    const selector = () => container.querySelector<HTMLButtonElement>('[data-agent-expression-draft="selector"]')!;
+    const raw = () => container.querySelector<HTMLButtonElement>('[data-agent-expression-draft="raw"]')!;
+    await act(async () => selector().click());
+    await act(async () => raw().click());
+    expect(selector()).toBeDisabled();
+    expect(selector()).toHaveTextContent("cel.agent-help.apply-selector");
+    expect(raw()).toBeEnabled();
+    expect(raw()).toHaveTextContent("cel.agent-help.retry-raw");
+    expect(container.querySelector('[role="alert"]')).toHaveTextContent("agent.draft-handoff.retry-hint");
+    act(() => unregister());
+    unmount();
+  });
+
+  test.each(["blocked", "retryable", "applied"] as const)(
+    "does not inherit %s state when the same message contains a new CEL proposal",
+    async (outcome) => {
+      const store = useAgentStore.getState();
+      const chat = store.createChat({ context: "projects/sample" });
+      const apply = vi.fn().mockImplementationOnce(async () => {
+        if (outcome === "blocked") throw new DraftHandoffBlockedError("Unsupported selector");
+        return outcome === "applied";
+      }).mockResolvedValue(true);
+      const unregister = registerAgentExpressionTarget(chat.id, apply);
+      const message = store.addMessage({ chatId: chat.id, role: "assistant", content: "```cel\ntrue\n```" })!;
+      const { container, render, unmount } = renderIntoContainer(<AgentChat />);
+      render();
+      const selector = () => container.querySelector<HTMLButtonElement>('[data-agent-expression-draft="selector"]')!;
+      await act(async () => selector().click());
+      if (outcome === "retryable") expect(selector()).toHaveTextContent("cel.agent-help.retry-selector");
+      else expect(selector()).toBeDisabled();
+      act(() => useAgentStore.setState((state) => ({
+        messagesByChatId: {
+          ...state.messagesByChatId,
+          [chat.id]: state.messagesByChatId[chat.id].map((entry) => entry.id === message.id
+            ? { ...entry, content: "```cel\nfalse\n```" }
+            : entry),
+        },
+      })));
+      expect(selector()).toBeEnabled();
+      expect(selector()).toHaveTextContent("cel.agent-help.apply-selector");
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      await act(async () => selector().click());
+      expect(apply).toHaveBeenLastCalledWith("false", "selector");
+      act(() => unregister());
+      unmount();
+    }
+  );
+
+  test.each(["blocked", "retryable"] as const)(
+    "preserves %s CEL feedback after remount without affecting another message",
+    async (outcome) => {
+      const store = useAgentStore.getState();
+      const chat = store.createChat({ context: "projects/sample" });
+      const apply = vi.fn(async () => {
+        if (outcome === "blocked") throw new DraftHandoffBlockedError("Unsupported selector");
+        return false;
+      });
+      const unregister = registerAgentExpressionTarget(chat.id, apply);
+      store.addMessage({ chatId: chat.id, role: "assistant", content: "```cel\ntrue\n```" });
+      const initial = renderIntoContainer(<AgentChat />);
+      initial.render();
+      await act(async () => initial.container.querySelector<HTMLButtonElement>('[data-agent-expression-draft="selector"]')!.click());
+      initial.unmount();
+      const reopened = renderIntoContainer(<AgentChat />);
+      reopened.render();
+      const selector = reopened.container.querySelector<HTMLButtonElement>('[data-agent-expression-draft="selector"]')!;
+      if (outcome === "blocked") {
+        expect(selector).toBeDisabled();
+        expect(reopened.container.querySelector('[role="alert"]')).toHaveTextContent("cel.agent-help.invalid");
+      } else {
+        expect(selector).toBeEnabled();
+        expect(selector).toHaveTextContent("cel.agent-help.retry-selector");
+        expect(reopened.container.querySelector('[role="alert"]')).toHaveTextContent("agent.draft-handoff.retry-hint");
+      }
+      expect(reopened.container.querySelector('[data-agent-expression-draft="raw"]')).toBeEnabled();
+      act(() => { store.addMessage({ chatId: chat.id, role: "assistant", content: "```cel\ntrue\n```" }); });
+      const nextSelector = reopened.container.querySelectorAll<HTMLButtonElement>('[data-agent-expression-draft="selector"]')[1];
+      expect(nextSelector).toBeEnabled();
+      expect(nextSelector).toHaveTextContent("cel.agent-help.apply-selector");
+      expect(apply).toHaveBeenCalledOnce();
+      act(() => unregister());
+      reopened.unmount();
+    }
+  );
 
   describe("Access Grant recovery status", () => {
     const draft = {
@@ -1680,7 +2328,7 @@ describe("AgentChat", () => {
       "[data-agent-action-request-access]"
     );
     expect(button?.textContent).toContain("agent.access-grant-draft.open");
-    expectCompactPrimaryAction(button, "agent.access-grant-draft.open");
+    expectPrimaryResponseAction(button, "agent.access-grant-draft.open");
     expect(button).not.toHaveClass("-ml-2");
     expect(mocks.prepareAgentDeniedQueryRequestRoute).not.toHaveBeenCalled();
     expect(mocks.validateDeniedQueryRequestDraft).not.toHaveBeenCalled();
@@ -1984,7 +2632,7 @@ describe("AgentChat", () => {
       "[data-agent-action-draft-issue-comment]"
     );
     expect(button?.textContent).toContain("agent.issue-comment-draft.open");
-    expectCompactPrimaryAction(button, "agent.issue-comment-draft.open");
+    expectPrimaryResponseAction(button, "agent.issue-comment-draft.open");
     expect(button).not.toHaveClass("-ml-2");
     await act(async () => button?.click());
     expect(mocks.prepareIssueCommentDraftRoute).toHaveBeenCalledWith(
@@ -2115,7 +2763,7 @@ describe("AgentChat", () => {
       "[data-agent-action-draft-plan]"
     );
     expect(button?.textContent).toContain("agent.plan-draft.open");
-    expectCompactPrimaryAction(button, "agent.plan-draft.open");
+    expectPrimaryResponseAction(button, "agent.plan-draft.open");
     expect(button).not.toHaveClass("-ml-2");
     expect(button?.parentElement).toHaveClass("max-w-full");
     expect(mocks.prepareAgentPlanDraftRoute).not.toHaveBeenCalled();
@@ -2162,10 +2810,10 @@ describe("AgentChat", () => {
       "[data-agent-action-draft-plan]"
     );
     expect(button?.textContent).toContain("agent.plan-draft.apply-to-current-plan");
-    expectCompactPrimaryAction(
+    expectPrimaryResponseAction(
       button,
       "agent.plan-draft.apply-to-current-plan",
-      "file-pen-line"
+      null
     );
     await act(async () => button?.click());
 
@@ -2365,7 +3013,7 @@ describe("AgentChat", () => {
     );
     expect(followUp?.textContent).toContain("What is the impact of these issues?");
     expect(followUpRow?.textContent).not.toContain("agent.follow-up.add-to-message");
-    expect(followUp?.className).not.toContain("border");
+    expect(followUp).toHaveClass("border", "bg-transparent", "text-control");
     const question = followUpRow?.querySelector<HTMLElement>(
       "[data-agent-follow-up-question]"
     );
@@ -2898,8 +3546,8 @@ describe("AgentChat", () => {
       "What are the rollback options?",
     ]);
     for (const choice of choices) {
-      expect(choice).toHaveClass("h-auto", "px-2", "py-1.5", "text-xs", "whitespace-normal");
-      expect(choice).not.toHaveClass("py-2", "text-sm");
+      expect(choice).toHaveClass("h-auto", "min-h-7", "px-2", "py-1", "text-xs", "leading-4", "gap-1.5", "bg-transparent", "border", "whitespace-normal");
+      expect(choice).not.toHaveClass("py-2", "text-sm", "bg-control-bg");
     }
     act(() => choices[1]?.click());
     expect(onContinueAction).toHaveBeenCalledWith(
@@ -3039,7 +3687,7 @@ describe("AgentChat", () => {
     render();
     const link = container.querySelector<HTMLAnchorElement>("[data-agent-handoff]");
     expect(link?.textContent).toContain("agent.handoff.review-database-changes");
-    expectCompactPrimaryAction(link, "agent.handoff.review-database-changes");
+    expectPrimaryResponseAction(link, "agent.handoff.review-database-changes");
     expect(link).not.toHaveClass("-ml-2");
     expect(link?.getAttribute("href")).toContain(PROJECT_V1_ROUTE_ISSUES);
     expect(mocks.routerPush).not.toHaveBeenCalled();
@@ -3221,7 +3869,7 @@ describe("AgentChat", () => {
     const button = container.querySelector<HTMLButtonElement>(
       "button[data-agent-handoff]"
     );
-    expectCompactPrimaryAction(button, button?.textContent ?? "");
+    expectPrimaryResponseAction(button, button?.textContent ?? "");
     expect(button).not.toHaveClass("-ml-2");
     await act(async () => button?.click());
 
@@ -3458,9 +4106,10 @@ describe("AgentChat", () => {
       "project-next",
     ]);
     for (const button of container.querySelectorAll("[data-agent-empty-suggestion]")) {
-      expect(button).toHaveClass("h-auto", "px-2", "py-1.5", "text-xs", "whitespace-normal");
+      expect(button).toHaveClass("h-auto", "min-h-7", "px-2", "py-1", "text-xs", "leading-4", "gap-1.5", "bg-transparent", "whitespace-normal");
       expect(button).not.toHaveClass("py-2", "text-sm");
-      expect(button.querySelector("svg")).toHaveClass("size-4");
+      expect(button.querySelector("svg")).toHaveAttribute("width", "14");
+      expect(button.querySelector("svg")).toHaveAttribute("height", "14");
     }
 
     act(() => {
@@ -3784,9 +4433,13 @@ describe("AgentChat", () => {
         (button) => button.textContent === "agent.retry-last-chat-turn"
       );
       expect(retry).toBeDefined();
+      expect(retry?.firstElementChild).toHaveTextContent("agent.retry-last-chat-turn");
+      expect(retry?.lastElementChild).toHaveClass("lucide-refresh-cw", "shrink-0");
+      expect(retry?.lastElementChild).toHaveAttribute("width", "14");
       expect(retry?.parentElement).toHaveAttribute("data-agent-interruption-actions");
-      expect(retry?.parentElement).toHaveClass("flex-wrap", "justify-end", "w-full");
-      expect(retry).toHaveClass("max-w-full", "whitespace-normal", "wrap-anywhere");
+      expect(retry?.parentElement).toHaveClass("flex-wrap", "justify-start", "w-full");
+      expect(retry?.parentElement).toHaveAttribute("data-slot", "alert-actions");
+      expect(retry).toHaveClass("h-auto", "min-h-7", "px-2", "py-1", "text-xs", "leading-4", "gap-1.5", "bg-transparent", "border", "max-w-full", "whitespace-normal", "wrap-anywhere");
       act(() => retry?.click());
       expect(onRetry).toHaveBeenCalledOnce();
       expect(result?.textContent).not.toContain("common.dismiss");
@@ -4448,6 +5101,68 @@ describe("AgentChat", () => {
     }
   );
 
+  test.each([
+    { fence: "sql", code: "SELECT '<tag>&' AS name FROM employee;" },
+    { fence: "SQL", code: "SELECT id, 'active' AS name\nFROM employee\nWHERE active = true;" },
+    { fence: "", code: "SELECT * FROM employee;" },
+    { fence: "json", code: '{ "name": "example" }' },
+    { fence: "javascript", code: "SELECT 'unchanged';" },
+  ])("separates fenced $fence code styling from inline code", ({ fence, code }) => {
+    useAgentStore.getState().addMessage({
+      role: "assistant",
+      content: `Inline \`SELECT 'employee';\`:\n\n\`\`\`${fence}\n${code}\n\`\`\`\n\nI have not executed it.`,
+    });
+    const view = renderIntoContainer(<AgentChat />);
+    view.render();
+    try {
+      const answer = view.container.querySelector("[data-agent-answer]")!;
+      const inline = answer.querySelector("p code");
+      const fenced = answer.querySelector("pre code");
+      expect(inline?.textContent).toBe("SELECT 'employee';");
+      expect(inline).toHaveClass("bg-control-bg-hover", "px-1");
+      expect(inline?.querySelector("span")).toBeNull();
+      expect(fenced?.textContent).toBe(`${code}\n`);
+      expect(fenced).not.toHaveClass("bg-control-bg-hover", "px-1", "break-all");
+      if (fence.toLowerCase() === "sql") {
+        expect(fenced?.querySelector(".hljs-keyword")).toHaveTextContent("SELECT");
+        expect(fenced?.querySelector(".hljs-string")?.textContent).toBe(
+          fence === "sql" ? "'<tag>&'" : "'active'"
+        );
+        expect(fenced?.querySelector("tag")).toBeNull();
+      } else {
+        expect(fenced?.querySelector("span")).toBeNull();
+      }
+      expect(answer.querySelector("pre")).toHaveClass("overflow-x-auto", "whitespace-pre");
+    } finally { view.unmount(); }
+  });
+
+  test("updates highlighted SQL as the assistant streams a fenced answer", () => {
+    const store = useAgentStore.getState();
+    const chat = store.ensureCurrentChat();
+    store.setChatStatus(chat.id, "running");
+    const message = store.addMessage({
+      role: "assistant",
+      content: "```sql\nSELECT 'first';",
+    })!;
+    const view = renderIntoContainer(<AgentChat />);
+    view.render();
+    try {
+      const code = () => view.container.querySelector("[data-agent-answer] pre code");
+      expect(code()?.textContent).toBe("SELECT 'first';\n");
+      expect(code()?.querySelector(".hljs-string")).toHaveTextContent("'first'");
+      act(() => useAgentStore.setState((state) => ({
+        messagesByChatId: {
+          ...state.messagesByChatId,
+          [chat.id]: state.getMessages(chat.id).map((current) => current.id === message.id
+            ? { ...current, content: "```sql\nSELECT 'first', 'next';\n```" }
+            : current),
+        },
+      })));
+      expect(code()?.textContent).toBe("SELECT 'first', 'next';\n");
+      expect(Array.from(code()!.querySelectorAll(".hljs-string"), (span) => span.textContent)).toEqual(["'first'", "'next'"]);
+    } finally { view.unmount(); }
+  });
+
   test("keeps wide fenced SQL in its own horizontal scroller", () => {
     const sql = `SELECT '${"a".repeat(256)}';`;
     useAgentStore.getState().addMessage({
@@ -4465,6 +5180,39 @@ describe("AgentChat", () => {
       unmount();
     }
   });
+
+  test.each([
+    {
+      fence: "sql",
+      code: "SELECT eval_label\nFROM eval_records\nWHERE id = 7;",
+      prefix: "",
+    },
+    { fence: "json", code: '{ "status": "ready" }', prefix: "" },
+    {
+      fence: "sql",
+      code: "SELECT 1;",
+      prefix: "Review this statement:\n\n",
+    },
+  ])(
+    "lets fenced $fence replies use the available answer width",
+    ({ fence, code, prefix }) => {
+      useAgentStore.getState().addMessage({
+        role: "assistant",
+        content: `${prefix}\`\`\`${fence}\n${code}\n\`\`\``,
+      });
+      const view = renderIntoContainer(<AgentChat />);
+      view.render();
+      try {
+        const answer = view.container.querySelector("[data-agent-answer]")!;
+        expect(answer).toHaveClass("has-[pre]:w-full", "min-w-0", "max-w-full");
+        const pre = answer.querySelector("pre");
+        expect(pre?.textContent).toBe(`${code}\n`);
+        expect(pre).toHaveClass("overflow-x-auto", "whitespace-pre");
+      } finally {
+        view.unmount();
+      }
+    }
+  );
 
   test.each([
     {
@@ -4814,6 +5562,66 @@ describe("AgentChat", () => {
     expect(container.textContent).toContain("The query returned one row.");
 
     unmount();
+  });
+
+  test("presents a completed query once inside its final answer, with executed SQL secondary", async () => {
+    const store = useAgentStore.getState();
+    const chat = store.ensureCurrentChat();
+    const sql = "SELECT private_value FROM records WHERE status = '<tag>&';";
+    store.addMessage({ chatId: chat.id, role: "user", content: "Show records" });
+    store.addMessage({
+      chatId: chat.id,
+      role: "assistant",
+      toolCalls: [{
+        id: "completed-query",
+        name: "call_api",
+        arguments: JSON.stringify({ operationId: "SQLService/Query", body: {
+          name: "instances/example/databases/sample", statement: sql,
+        } }),
+      }],
+      metadata: { runId: "query-run" },
+    });
+    store.addMessage({
+      chatId: chat.id,
+      role: "tool",
+      toolCallId: "completed-query",
+      content: JSON.stringify({
+        status: 200,
+        agentExecution: agentApiExecutionEvidence("rpc-success"),
+        response: { results: [{
+          columnNames: ["private_value"], columnTypeNames: ["TEXT"],
+          rows: [{ values: [{ stringValue: "******" }] }],
+          masked: [{ maskingRuleId: "example-rule" }],
+        }] },
+      }),
+      metadata: { runId: "query-run" },
+    });
+    store.addMessage({
+      chatId: chat.id,
+      role: "assistant",
+      content: `Returned one masked row.\n\n\`\`\`sql\n${sql}\n\`\`\`\n\nValues remain masked.`,
+      metadata: { runId: "query-run" },
+    });
+    const view = renderIntoContainer(<AgentChat />);
+    view.render();
+    try {
+      const answer = view.container.querySelector("[data-agent-answer]")!;
+      expect(answer.querySelector("[data-agent-query-result]")).not.toBeNull();
+      expect(view.container.querySelectorAll("[data-agent-query-result]")).toHaveLength(1);
+      expect(answer.textContent).toContain("******");
+      expect(answer.textContent).toContain("Values remain masked.");
+      expect(answer.querySelectorAll("[data-agent-sql-block]")).toHaveLength(1);
+      expect(answer.querySelector("pre")).toBeNull();
+      const details = within(answer as HTMLElement).getByRole("button", { name: "agent.sql-block.executed-sql" });
+      fireEvent.click(details);
+      const code = answer.querySelector("pre code");
+      expect(code?.textContent).toBe(sql);
+      expect(code?.querySelector(".hljs-keyword")).toHaveTextContent("SELECT");
+      expect(code?.querySelector(".hljs-string")?.textContent).toBe("'<tag>&'");
+      expect(code?.querySelector("tag")).toBeNull();
+      await act(async () => within(answer as HTMLElement).getByRole("button", { name: "agent.sql-block.copy" }).click());
+      expect(mocks.writeTextToClipboard).toHaveBeenCalledExactlyOnceWith(sql);
+    } finally { view.unmount(); }
   });
 
   test("routes AI configuration recovery to general settings with intro", () => {

@@ -683,7 +683,17 @@ export class BytebaseApiClient {
   // Releases
   async createRelease(
     project: string,
-    release: { files: { path: string; version: string; statement: string }[]; vcsSource: { vcsType: string; url: string } },
+    release: {
+      files: { path: string; version: string; statement: string }[];
+      vcsSource: {
+        vcsType: string;
+        url: string;
+        commitSha?: string;
+        branch?: string;
+        authorLogin?: string;
+        pullRequest?: { url: string; number: string; title: string };
+      };
+    },
   ): Promise<{ name: string }> {
     return this.request<{ name: string }>("POST", `/v1/${project}/releases`, {
       type: "VERSIONED",
@@ -857,6 +867,13 @@ export class BytebaseApiClient {
       "PATCH", `/v1/${issueName}:comment?updateMask=thread_state`,
       { name: commentName, threadState },
     );
+  }
+
+  // Reads one comment by name: an event, a root comment or a reply.
+  async getIssueComment(
+    commentName: string,
+  ): Promise<{ name: string; comment: string; root?: string }> {
+    return this.request("GET", `/v1/${commentName}`);
   }
 
   // `root` creates a reply in that thread; `statementAnchor` starts a thread

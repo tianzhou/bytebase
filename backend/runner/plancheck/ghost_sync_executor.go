@@ -16,6 +16,7 @@ import (
 	"github.com/pkg/errors"
 
 	"github.com/bytebase/bytebase/backend/common"
+	"github.com/bytebase/bytebase/backend/common/engines"
 	"github.com/bytebase/bytebase/backend/common/log"
 	"github.com/bytebase/bytebase/backend/component/dbfactory"
 	"github.com/bytebase/bytebase/backend/component/ghost"
@@ -60,7 +61,7 @@ func (e *GhostSyncExecutor) RunForTarget(ctx context.Context, target *CheckTarge
 		return nil, err
 	}
 
-	if engine := instance.Metadata.GetEngine(); !ghost.SupportsEngine(engine) {
+	if engine := instance.Metadata.GetEngine(); !engines.Supports(engine, engines.Ghost) {
 		return []*storepb.PlanCheckRunResult_Result{
 			{
 				Status:  storepb.Advice_ERROR,
@@ -91,7 +92,7 @@ func (e *GhostSyncExecutor) RunForTarget(ctx context.Context, target *CheckTarge
 	// Trim trailing semicolons.
 	statement = strings.TrimRight(statement, ";")
 
-	tableName, err := ghost.GetTableNameFromStatement(statement)
+	tableName, err := ghost.GetTableNameFromStatement(instance.Metadata.GetEngine(), statement)
 	if err != nil {
 		return nil, common.Wrapf(err, common.Internal, "failed to parse table name from statement, statement: %v", statement)
 	}
@@ -111,14 +112,12 @@ func (e *GhostSyncExecutor) RunForTarget(ctx context.Context, target *CheckTarge
 	}
 	defer driver.Close(ctx)
 
-	validationResult := ghost.ValidateBinlogAccess(ctx, driver, adminDataSource)
-	if !validationResult.Valid {
-		title, content := validationResult.GetUserFriendlyError()
+	if problem := ghost.ValidateBinlogAccess(ctx, driver); problem != "" {
 		return []*storepb.PlanCheckRunResult_Result{
 			{
 				Status:  storepb.Advice_ERROR,
-				Title:   title,
-				Content: content,
+				Title:   "gh-ost migration prerequisites not met",
+				Content: problem,
 				Code:    common.Internal.Int32(),
 			},
 		}, nil
@@ -154,16 +153,7 @@ func (e *GhostSyncExecutor) RunForTarget(ctx context.Context, target *CheckTarge
 			}
 			defer cleanupDriver.Close(cleanupCtx)
 
-			// Use the backup database name of MySQL as the ghost database name.
-			ghostDBName := common.BackupDatabaseNameOfEngine(storepb.Engine_MYSQL)
-			sql := fmt.Sprintf("DROP TABLE IF EXISTS `%s`.`%s`; DROP TABLE IF EXISTS `%s`.`%s`;",
-				ghostDBName,
-				migrationContext.GetGhostTableName(),
-				ghostDBName,
-				migrationContext.GetChangelogTableName(),
-			)
-
-			if _, err := cleanupDriver.Execute(cleanupCtx, sql, db.ExecuteOptions{}); err != nil {
+			if err := ghost.DropTempTables(cleanupCtx, cleanupDriver, migrationContext); err != nil {
 				return errors.Wrapf(err, "failed to drop gh-ost temp tables")
 			}
 			return nil

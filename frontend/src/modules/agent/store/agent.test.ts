@@ -8,6 +8,8 @@ import {
   AccessGrantSchema,
 } from "@/types/proto-es/v1/access_grant_service_pb";
 import { ActuatorInfoSchema } from "@/types/proto-es/v1/actuator_service_pb";
+import { Engine } from "@/types/proto-es/v1/common_pb";
+import { WorkspaceApprovalSetting_Rule_Source as ApprovalSource } from "@/types/proto-es/v1/setting_service_pb";
 import { UserSchema } from "@/types/proto-es/v1/user_service_pb";
 import { WorkspaceSchema } from "@/types/proto-es/v1/workspace_service_pb";
 import { actionReceiptKey } from "../logic/actionReceipt";
@@ -137,6 +139,587 @@ const decodeReceiptGrant = (receipt: AgentActionReceipt | undefined) =>
         submittedAt: receipt.savedAt,
       })
     : undefined;
+
+describe("approval reviewer lookup policy", () => {
+  const workspaceName = "workspaces/reviewer-lookup";
+
+  test.each(["current", "history"] as const)(
+    "keeps the %s reviewer lookup out of ordinary Workspace requests",
+    (location) => {
+      const store = createAgentStore();
+      s(store).setWorkspaceName(workspaceName);
+      const lookup = s(store).createChat({
+        context: workspaceName,
+        workspaceName,
+        approvalReviewerLookup: true,
+      });
+      s(store).addMessage({
+        chatId: lookup.id,
+        role: "user",
+        content: "Who can review?",
+      });
+      s(store).startChatRun(lookup.id, undefined, { runMode: "read-only" });
+      s(store).finishChatRun(lookup.id);
+      if (location === "history") {
+        s(store).createChat({ context: "projects/other", workspaceName });
+      }
+
+      const selected = s(store).selectOrCreateChatForContext(
+        workspaceName,
+        { path: "/landing", title: "Workspace" },
+        workspaceName
+      );
+
+      expect(selected?.id).not.toBe(lookup.id);
+      expect(selected?.context).toBe(workspaceName);
+      expect(selected?.approvalReviewerLookup).toBeUndefined();
+      expect(s(store).getChat(lookup.id)?.approvalReviewerLookup).toBe(true);
+      expect(s(store).getMessages(lookup.id)).toEqual([
+        expect.objectContaining({ role: "user", content: "Who can review?" }),
+      ]);
+    }
+  );
+
+  test("prefers an ordinary Workspace chat over the current reviewer lookup", () => {
+    const store = createAgentStore();
+    s(store).setWorkspaceName(workspaceName);
+    const ordinary = s(store).createChat({
+      context: workspaceName,
+      workspaceName,
+    });
+    const lookup = s(store).createChat({
+      context: workspaceName,
+      workspaceName,
+      approvalReviewerLookup: true,
+    });
+
+    const selected = s(store).selectOrCreateChatForContext(
+      workspaceName,
+      undefined,
+      workspaceName
+    );
+
+    expect(selected?.id).toBe(ordinary.id);
+    expect(s(store).currentChatId).toBe(ordinary.id);
+    expect(s(store).getChat(lookup.id)?.approvalReviewerLookup).toBe(true);
+  });
+
+  test("retains read-only lookup scope after completion, a new run, and reload", () => {
+    const store = createAgentStore();
+    s(store).setWorkspaceName(workspaceName);
+    const chat = s(store).createChat({ approvalReviewerLookup: true });
+    expect(chat.approvalReviewerLookup).toBe(true);
+    s(store).startChatRun(chat.id, undefined, { runMode: "read-only" });
+    s(store).finishChatRun(chat.id);
+    s(store).startChatRun(chat.id);
+    expect(s(store).getChat(chat.id)?.approvalReviewerLookup).toBe(true);
+    s(store).cancel(chat.id);
+    s(store).saveState();
+
+    const reloaded = createAgentStore();
+    s(reloaded).setWorkspaceName(workspaceName);
+    expect(s(reloaded).getChat(chat.id)?.approvalReviewerLookup).toBe(true);
+    expect(s(reloaded).createChat().approvalReviewerLookup).toBeUndefined();
+  });
+
+  test("does not downgrade a lookup when stale remote history omits its policy", () => {
+    const store = createAgentStore();
+    s(store).setWorkspaceName(workspaceName);
+    const chat = s(store).createChat({ approvalReviewerLookup: true });
+    s(store).saveState();
+    const key = getAgentStateKey(workspaceName);
+    const saved = JSON.parse(mockStorage.getItem(key)!);
+    const incoming = saved.chats.find((item: AgentChat) => item.id === chat.id);
+    delete incoming.approvalReviewerLookup;
+    incoming.title = "Remote title";
+    mockStorage.setItem(key, JSON.stringify(saved));
+    s(store).syncState();
+    expect(s(store).getChat(chat.id)?.title).toBe("Remote title");
+    expect(s(store).getChat(chat.id)?.approvalReviewerLookup).toBe(true);
+  });
+
+  test("retains the captured flow across a run and reload without borrowing the caller's roles", () => {
+    const store = createAgentStore();
+    s(store).setWorkspaceName(workspaceName);
+    const flow = {
+      source: ApprovalSource.CHANGE_DATABASE,
+      title: "Local review",
+      roles: ["roles/projectOwner"],
+    };
+    const chat = s(store).createChat({
+      approvalReviewerLookup: true,
+      approvalReviewerFlow: flow,
+    });
+    expect(chat.approvalReviewerFlow).toEqual(flow);
+    expect(chat.approvalReviewerFlow?.roles).not.toBe(flow.roles);
+    flow.roles.push("roles/workspaceDBA");
+    s(store).startChatRun(chat.id);
+    s(store).cancel(chat.id);
+    s(store).saveState();
+    const reloaded = createAgentStore();
+    s(reloaded).setWorkspaceName(workspaceName);
+    expect(s(reloaded).getChat(chat.id)).toMatchObject({
+      approvalReviewerLookup: true,
+      approvalReviewerFlow: { ...flow, roles: ["roles/projectOwner"] },
+    });
+  });
+
+  test.each(["omitted", "conflicting", "malformed"])(
+    "does not replace a captured flow with %s remote metadata",
+    (kind) => {
+      const store = createAgentStore();
+      s(store).setWorkspaceName(workspaceName);
+      const flow = {
+        source: ApprovalSource.CHANGE_DATABASE,
+        title: "Local review",
+        roles: ["roles/projectOwner"],
+      };
+      const chat = s(store).createChat({
+        approvalReviewerLookup: true,
+        approvalReviewerFlow: flow,
+      });
+      s(store).saveState();
+      const key = getAgentStateKey(workspaceName);
+      const saved = JSON.parse(mockStorage.getItem(key)!);
+      const incoming = saved.chats.find(
+        (item: AgentChat) => item.id === chat.id
+      );
+      if (kind === "omitted") delete incoming.approvalReviewerFlow;
+      else
+        incoming.approvalReviewerFlow =
+          kind === "conflicting"
+            ? { ...flow, roles: ["roles/workspaceDBA"] }
+            : { roles: 17 };
+      delete incoming.approvalReviewerLookup;
+      incoming.title = "Remote title";
+      mockStorage.setItem(key, JSON.stringify(saved));
+      s(store).syncState();
+      const current = s(store).getChat(chat.id)!;
+      expect(current.approvalReviewerLookup).toBe(true);
+      expect(current.approvalReviewerFlow).toEqual(
+        kind === "omitted" ? flow : null
+      );
+    }
+  );
+});
+
+describe("SQL Editor snapshot storage", () => {
+  const workspace = "workspaces/sql-context";
+  const project = "projects/example";
+  const page = {
+    path: "/sql-editor",
+    title: "SQL Editor",
+    sqlEditor: {
+      version: 1,
+      project,
+      connection: {
+        database: "projects/example/instances/demo/databases/example",
+        project,
+        engine: Engine.POSTGRES,
+      },
+      attachment: { kind: "selection", sql: " SELECT 1;\r\n" },
+    },
+  } as const;
+  const answerProvenance = {
+    version: 1,
+    runId: "older-run",
+    runMode: "read-only",
+    diagnostic: false,
+  } as const;
+  const storedCheckpoint = {
+    version: 1,
+    runId: "current-run",
+    suspension: "interrupted",
+    rootUserMessageId: "request",
+    throughMessageId: "request",
+    bindings: { page, references: [], runMode: "default" },
+    maskingSections: [],
+    phase: "working",
+  };
+  const storedChat = {
+    id: "chat",
+    title: "History",
+    context: project,
+    workspaceName: workspace,
+    createdTs: 1,
+    updatedTs: 3,
+    page,
+    runId: storedCheckpoint.runId,
+    runMode: "default",
+    runBudget: {
+      version: 1,
+      runId: storedCheckpoint.runId,
+      limit: 100,
+      totalTokensUsed: 0,
+      hasUnreportedUsage: false,
+      providerAttemptCount: 0,
+      revision: 0,
+    },
+    runCheckpoint: storedCheckpoint,
+  };
+  const storedMessages = [
+    {
+      id: "request",
+      chatId: "chat",
+      role: "user",
+      createdTs: 1,
+      content: "Explain this query",
+      metadata: { sqlEditor: page.sqlEditor },
+    },
+    {
+      id: "answer",
+      chatId: "chat",
+      role: "assistant",
+      createdTs: 2,
+      content: "Readable answer",
+      metadata: {
+        runId: "older-run",
+        sqlEditor: page.sqlEditor,
+        sqlActionProvenance: answerProvenance,
+      },
+    },
+  ];
+  const startup = { id: "startup", chatId: "chat", text: "Queued", page };
+  const followUp = { id: "fifo", chatId: "chat", text: "Next", page };
+  const restore = (data: Record<string, unknown>) => {
+    mockStorage.setItem(
+      getAgentStateKey(workspace),
+      JSON.stringify({
+        currentChatId: "chat",
+        chats: [storedChat],
+        messagesByChatId: { chat: storedMessages },
+        ...data,
+      })
+    );
+    const store = createAgentStore();
+    s(store).setWorkspaceName(workspace);
+    return store;
+  };
+
+  test("keeps per-turn source and run mode across passive reload and rebase", () => {
+    const store = restore({
+      queuedUserMessagesByChatId: { chat: startup },
+      followUpQueuesByChatId: { chat: { messages: [followUp], paused: false } },
+    });
+    const read = () => {
+      expect(s(store).getChat("chat")?.page).toEqual(page);
+      expect(s(store).getChat("chat")?.runCheckpoint?.bindings.page).toEqual(
+        page
+      );
+      const [request, answer] = s(store).getMessages("chat");
+      expect(request.metadata?.sqlEditor).toEqual(page.sqlEditor);
+      expect(answer.metadata).toMatchObject({
+        sqlEditor: page.sqlEditor,
+        sqlActionProvenance: answerProvenance,
+      });
+      expect(s(store).queuedUserMessagesByChatId.chat?.page).toEqual(page);
+      expect(s(store).followUpQueuesByChatId.chat).toMatchObject({
+        paused: true,
+        messages: [followUp],
+      });
+    };
+    read();
+    const peer = createAgentStore();
+    s(peer).setWorkspaceName(workspace);
+    s(peer).renameChat("chat", "Renamed in another tab");
+    s(peer).saveState();
+    s(store).syncState();
+    expect(s(store).getChat("chat")?.title).toBe("Renamed in another tab");
+    read();
+  });
+
+  test("first Send does not reuse an idle-looking chat with a remote owner", () => {
+    const store = createAgentStore();
+    s(store).setWorkspaceName(workspace);
+    const busy = s(store).createChat({
+      context: "projects/orders",
+      workspaceName: workspace,
+    });
+    const follower = createAgentStore();
+    s(follower).setWorkspaceName(workspace);
+    const controller = new AbortController();
+    s(store).setAbortController(busy.id, controller);
+    s(follower).syncState();
+    expect(s(follower).remoteBusyChatIds[busy.id]).toBe(true);
+    expect(s(follower).getChat(busy.id)?.status).toBe("idle");
+    const target = s(follower).selectOrCreateChatForContext(
+      "projects/orders",
+      page,
+      workspace
+    );
+    expect(target?.id).toBeTruthy();
+    expect(target?.id).not.toBe(busy.id);
+    expect(s(store).getAbortController(busy.id)).toBe(controller);
+    expect(controller.signal.aborted).toBe(false);
+  });
+
+  test("retains the source when queued startup text becomes a user message", () => {
+    const store = restore({
+      chats: [
+        {
+          ...storedChat,
+          runId: null,
+          runBudget: undefined,
+          runCheckpoint: undefined,
+        },
+      ],
+      queuedUserMessagesByChatId: { chat: startup },
+    });
+    expect(s(store).commitQueuedUserMessage("chat")).toMatchObject({
+      queued: startup,
+      message: { metadata: { sqlEditor: page.sqlEditor } },
+    });
+  });
+
+  test.each([
+    { version: 2 },
+    { version: 1, connection: page.sqlEditor.connection },
+  ])(
+    "blocks malformed startup, FIFO and checkpoint targets without discarding the transcript: %j",
+    (sqlEditor) => {
+      const invalidPage = { ...page, sqlEditor };
+      const store = restore({
+        chats: [
+          {
+            ...storedChat,
+            status: "running",
+            runCheckpoint: {
+              ...storedCheckpoint,
+              bindings: { ...storedCheckpoint.bindings, page: invalidPage },
+            },
+          },
+        ],
+        messagesByChatId: {
+          chat: [
+            storedMessages[0],
+            {
+              ...storedMessages[1],
+              metadata: {
+                ...storedMessages[1].metadata,
+                sqlActionProvenance: {
+                  ...answerProvenance,
+                  diagnostic: "false",
+                },
+              },
+            },
+          ],
+        },
+        queuedUserMessagesByChatId: { chat: { ...startup, page: invalidPage } },
+        followUpQueuesByChatId: {
+          chat: {
+            messages: [{ ...followUp, page: invalidPage }],
+            paused: false,
+          },
+        },
+      });
+      expect(s(store).getChat("chat")).toMatchObject({
+        status: "idle",
+        runId: null,
+      });
+      expect(s(store).getChat("chat")?.runCheckpoint).toBeUndefined();
+      expect(s(store).getChat("chat")?.interrupted).toBe(false);
+      expect(s(store).takeQueuedUserMessage("chat")).toBeNull();
+      expect(s(store).followUpQueuesByChatId.chat).toBeUndefined();
+      expect(
+        s(store)
+          .getMessages("chat")
+          .map(({ content }) => content)
+      ).toEqual(["Explain this query", "Readable answer"]);
+      expect(
+        s(store).getMessages("chat")[1]?.metadata?.sqlActionProvenance
+      ).toBeUndefined();
+    }
+  );
+
+  test.each(["startup", "singleton", "fifo"])(
+    "does not resurrect malformed %s SQL work from an old duplicate",
+    (slot) => {
+      const oldPage = { path: page.path, title: page.title };
+      const invalidPage = { ...page, sqlEditor: { version: 2 } };
+      const entry = { ...startup, fromFollowUpQueue: true };
+      const store = restore({
+        queuedUserMessagesByChatId: {
+          chat: { ...entry, page: slot === "startup" ? invalidPage : oldPage },
+        },
+        queuedUserMessage: {
+          ...startup,
+          page: slot === "singleton" ? invalidPage : oldPage,
+        },
+        followUpQueuesByChatId: {
+          chat: {
+            messages: [
+              { ...startup, page: slot === "fifo" ? invalidPage : oldPage },
+              followUp,
+            ],
+            paused: false,
+          },
+        },
+      });
+      expect(s(store).queuedUserMessagesByChatId.chat).toBeUndefined();
+      expect(s(store).followUpQueuesByChatId.chat?.messages).toEqual([
+        expect.objectContaining(followUp),
+      ]);
+      expect(s(store).getMessages("chat")).toHaveLength(2);
+    }
+  );
+
+  test("a storage rebase does not resurrect an invalid startup from a legacy wire copy", () => {
+    const old = { ...startup, page: { path: page.path, title: page.title } };
+    const store = restore({
+      queuedUserMessagesByChatId: { chat: old },
+      queuedUserMessage: old,
+    });
+    expect(s(store).queuedUserMessagesByChatId.chat).toMatchObject(old);
+
+    mockStorage.setItem(
+      getAgentStateKey(workspace),
+      JSON.stringify({
+        currentChatId: "chat",
+        chats: [storedChat],
+        messagesByChatId: { chat: storedMessages },
+        queuedUserMessagesByChatId: {
+          chat: { ...startup, page: { ...page, sqlEditor: null } },
+        },
+        queuedUserMessage: old,
+      })
+    );
+    s(store).syncState();
+    expect(s(store).takeQueuedUserMessage("chat")).toBeNull();
+    expect(s(store).getMessages("chat")).toHaveLength(2);
+  });
+
+  test("does not recover a valid-looking checkpoint whose user turn has an invalid SQL target", () => {
+    const store = restore({
+      messagesByChatId: {
+        chat: [
+          {
+            ...storedMessages[0],
+            metadata: { sqlEditor: { ...page.sqlEditor, version: 2 } },
+          },
+          storedMessages[1],
+        ],
+      },
+    });
+    const assertBlocked = () => {
+      expect(s(store).getChat("chat")).toMatchObject({
+        status: "idle",
+        runId: null,
+      });
+      expect(s(store).getChat("chat")?.runCheckpoint).toBeUndefined();
+      expect(s(store).getMessages("chat")[0]).toMatchObject({
+        content: "Explain this query",
+        metadata: { sqlEditorContextInvalid: true },
+      });
+    };
+    assertBlocked();
+    s(store).startChatRun("chat", { path: "/", title: "Home" });
+    assertBlocked();
+  });
+
+  test("reloads a corrupt queued SQL draft as blocked until its text or references change", () => {
+    const draft = {
+      text: "Keep this question",
+      queuedSqlPage: { ...page, sqlEditor: { version: 2 } },
+    };
+    const store = restore({ draftsByChatId: { chat: draft } });
+    expect(s(store).getDraft("chat")).toEqual({
+      text: draft.text,
+      queuedSqlPage: null,
+    });
+    s(store).setDraft("chat", { text: draft.text });
+    expect(s(store).getDraft("chat").queuedSqlPage).toBeNull();
+    s(store).setDraft("chat", { text: "A new request" });
+    expect(s(store).getDraft("chat").queuedSqlPage).toBeUndefined();
+  });
+
+  test("leaves an answer Copy-only if its claimed SQL provenance belongs to a different run", () => {
+    const store = restore({
+      messagesByChatId: {
+        chat: [
+          storedMessages[0],
+          {
+            ...storedMessages[1],
+            metadata: {
+              ...storedMessages[1].metadata,
+              sqlActionProvenance: {
+                ...answerProvenance,
+                runId: storedChat.runId,
+                runMode: "default",
+              },
+            },
+          },
+        ],
+      },
+    });
+    const answer = s(store).getMessages("chat")[1];
+    expect(answer?.content).toBe("Readable answer");
+    expect(answer?.metadata?.sqlEditor).toEqual(page.sqlEditor);
+    expect(answer?.metadata?.sqlActionProvenance).toBeUndefined();
+  });
+
+  test.each([
+    "different target",
+    "missing turn snapshot",
+    "missing run snapshot",
+  ])("does not resume a run with a %s", (mismatch) => {
+    const differentTarget = {
+      ...page.sqlEditor,
+      connection: {
+        ...page.sqlEditor.connection,
+        database: "instances/demo/databases/example",
+      },
+    };
+    const runPage = {
+      ...page,
+      sqlEditor:
+        mismatch === "missing run snapshot" ? undefined : page.sqlEditor,
+    };
+    const store = restore({
+      chats: [
+        {
+          ...storedChat,
+          status: "awaiting_user",
+          runCheckpoint: {
+            ...storedCheckpoint,
+            suspension: "awaiting-user",
+            bindings: { ...storedCheckpoint.bindings, page: runPage },
+          },
+        },
+      ],
+      pendingAskByChatId: {
+        chat: { kind: "input", prompt: "Continue?", toolCallId: "ask" },
+      },
+      messagesByChatId: {
+        chat: [
+          {
+            ...storedMessages[0],
+            metadata: {
+              sqlEditor:
+                mismatch === "missing turn snapshot"
+                  ? undefined
+                  : mismatch === "different target"
+                    ? differentTarget
+                    : page.sqlEditor,
+            },
+          },
+          storedMessages[1],
+        ],
+      },
+    });
+    expect(s(store).getPendingAsk("chat")).toBeNull();
+    expect(s(store).getChat("chat")).toMatchObject({
+      status: "idle",
+      runId: null,
+      interrupted: false,
+    });
+    expect(s(store).getChat("chat")?.runCheckpoint).toBeUndefined();
+    expect(
+      s(store)
+        .getMessages("chat")
+        .map(({ content }) => content)
+    ).toEqual(["Explain this query", "Readable answer"]);
+  });
+});
 
 describe("submitted Access Grants", () => {
   const workspaceName = "workspaces/alpha";
@@ -1059,6 +1642,34 @@ describe("follow-up queues", () => {
     });
   });
 
+  test("promotes an ordinary SQL question with its queued page instead of the previous answer's target", () => {
+    const { store, chatId, input } = setup();
+    const sqlEditor = {
+      version: 1 as const,
+      project: "projects/orders",
+      tab: { id: "second", mode: "SAVED_QUERY" as const },
+    };
+    s(store).addMessage({
+      chatId,
+      role: "assistant",
+      content: "Previous result",
+      metadata: {
+        sqlEditor: { ...sqlEditor, tab: { id: "first", mode: "SAVED_QUERY" } },
+      },
+    });
+    const id = s(store).enqueueFollowUp({
+      ...input,
+      page: { path: "/sql", title: "Editor", sqlEditor },
+      resourceReferences: undefined,
+    })!;
+    expect(
+      s(store).promoteFollowUp(chatId, id)?.followUpSourceId
+    ).toBeUndefined();
+    expect(
+      s(store).commitQueuedUserMessage(chatId)?.message.metadata
+    ).toMatchObject({ route: "/sql", sqlEditor });
+  });
+
   test.each(["source", "reference", "references"] as const)(
     "preserves a queued follow-up's explicit %s instead of rebinding it",
     (kind) => {
@@ -1320,7 +1931,18 @@ describe("follow-up queues", () => {
 
   test("reloads follow-ups paused without adding them to history or the startup slot", () => {
     const { store, chatId, input } = setup();
-    const first = s(store).enqueueFollowUp(input)!;
+    const firstInput = {
+      ...input,
+      page: {
+        ...input.page,
+        sqlEditor: {
+          version: 1 as const,
+          project: "projects/orders",
+          tab: { id: "orders", mode: "SAVED_QUERY" as const },
+        },
+      },
+    };
+    const first = s(store).enqueueFollowUp(firstInput)!;
     const second = s(store).enqueueFollowUp({ ...input, text: "List tables" })!;
     expect(s(store).followUpQueuesByChatId[chatId]?.paused).toBe(false);
 
@@ -1329,7 +1951,7 @@ describe("follow-up queues", () => {
     expect(s(restored).followUpQueuesByChatId[chatId]).toMatchObject({
       paused: true,
       messages: [
-        { ...input, id: first },
+        { ...firstInput, id: first },
         { id: second, text: "List tables" },
       ],
     });
@@ -1450,6 +2072,201 @@ describe("follow-up queues", () => {
       paused: true,
       messages: [{ id: head }, { id: tail }],
     });
+  });
+});
+
+describe("runtime draft action feedback", () => {
+  const key = JSON.stringify(["message-1", "draft-1"]);
+  const setup = () => {
+    const store = createAgentStore();
+    store
+      .getState()
+      .setWorkspaceName(
+        appIdentity().workspace,
+        useAppStore.getState().currentUser!.email
+      );
+    const chat = store
+      .getState()
+      .createChat({ workspaceName: appIdentity().workspace });
+    return { store, chat };
+  };
+
+  test("retains feedback across chat selection and same-owner hydration", () => {
+    const { store, chat } = setup();
+    store.getState().setDraftActionFailure(chat.id, key, "blocked");
+    const other = store
+      .getState()
+      .createChat({ workspaceName: appIdentity().workspace });
+    store.getState().syncState();
+    store.getState().loadState();
+    expect(store.getState().draftActionFailuresByChatId?.[chat.id]?.[key]).toBe(
+      "blocked"
+    );
+    store.getState().setDraftActionFailure(chat.id, key, "retryable");
+    expect(store.getState().currentChatId).toBe(other.id);
+    expect(store.getState().draftActionFailuresByChatId?.[chat.id]?.[key]).toBe(
+      "retryable"
+    );
+    store.getState().setDraftActionFailure(chat.id, key);
+    expect(store.getState().draftActionFailuresByChatId).toEqual({});
+  });
+
+  test("does not write history or change a chat when feedback changes", () => {
+    const { store, chat } = setup();
+    const before = store.getState().chats;
+    const messages = store.getState().messagesByChatId;
+    const writes = vi.spyOn(mockStorage, "setItem");
+    store.getState().setDraftActionFailure(chat.id, key, "blocked");
+    expect(store.getState().draftActionFailuresByChatId?.[chat.id]?.[key]).toBe(
+      "blocked"
+    );
+    expect(store.getState().chats).toBe(before);
+    expect(store.getState().messagesByChatId).toBe(messages);
+    expect(writes).not.toHaveBeenCalled();
+    store.getState().saveState();
+    expect(
+      JSON.parse(
+        mockStorage.getItem(
+          getScopedAgentStateKey(
+            appIdentity().workspace,
+            useAppStore.getState().currentUser!.email
+          )!
+        )!
+      )
+    ).not.toHaveProperty("draftActionFailuresByChatId");
+    expect(setup().store.getState().draftActionFailuresByChatId).toEqual({});
+  });
+
+  test("ignores unknown or read-only chats and writes after the app owner changes", () => {
+    const { store, chat } = setup();
+    store.getState().setDraftActionFailure("missing", key, "blocked");
+    expect(store.getState().draftActionFailuresByChatId).toEqual({});
+    const unbound = store.getState().createChat();
+    store.getState().setDraftActionFailure(unbound.id, key, "blocked");
+    expect(
+      store.getState().draftActionFailuresByChatId?.[unbound.id]?.[key]
+    ).toBe("blocked");
+    store.getState().setDraftActionFailure(unbound.id, key);
+    const foreign = store
+      .getState()
+      .createChat({ workspaceName: "workspaces/foreign" });
+    store.getState().setDraftActionFailure(foreign.id, key, "blocked");
+    const archived = store
+      .getState()
+      .createChat({ workspaceName: appIdentity().workspace });
+    store.getState().archiveChat(archived.id);
+    store.getState().setDraftActionFailure(archived.id, key, "blocked");
+    const imported = store
+      .getState()
+      .createChat({ workspaceName: appIdentity().workspace });
+    store.setState((state) => ({
+      chats: state.chats.map((item) =>
+        item.id === imported.id
+          ? {
+              ...item,
+              legacySqlImport: {
+                version: 1,
+                sourceId: "example",
+                readOnly: true,
+                instance: "instances/example",
+                database: "example",
+              },
+            }
+          : item
+      ),
+    }));
+    store.getState().setDraftActionFailure(imported.id, key, "blocked");
+    expect(store.getState().draftActionFailuresByChatId).toEqual({});
+    setAppIdentity({ user: "users/other@example.com" });
+    store.getState().setDraftActionFailure(chat.id, key, "blocked");
+    expect(store.getState().draftActionFailuresByChatId).toEqual({});
+  });
+
+  test("clears feedback on owner changes and logout but not same-owner setup", () => {
+    const { store, chat } = setup();
+    store.getState().setDraftActionFailure(chat.id, key, "blocked");
+    store
+      .getState()
+      .setWorkspaceName(
+        appIdentity().workspace,
+        useAppStore.getState().currentUser!.email
+      );
+    expect(store.getState().draftActionFailuresByChatId?.[chat.id]?.[key]).toBe(
+      "blocked"
+    );
+    setAppIdentity({ workspace: "workspaces/other" });
+    store
+      .getState()
+      .setWorkspaceName(
+        appIdentity().workspace,
+        useAppStore.getState().currentUser!.email
+      );
+    expect(store.getState().draftActionFailuresByChatId).toEqual({});
+    const other = store
+      .getState()
+      .createChat({ workspaceName: appIdentity().workspace });
+    store.getState().setDraftActionFailure(other.id, key, "blocked");
+    store.getState().setWorkspaceName(undefined);
+    expect(store.getState().draftActionFailuresByChatId).toEqual({});
+  });
+
+  test("clears deleted chat feedback without changing another proposal", () => {
+    const { store, chat } = setup();
+    const other = store
+      .getState()
+      .createChat({ workspaceName: appIdentity().workspace });
+    store.getState().setDraftActionFailure(chat.id, key, "blocked");
+    store.getState().setDraftActionFailure(other.id, key, "retryable");
+    store.getState().deleteChat(chat.id);
+    expect(store.getState().draftActionFailuresByChatId).toEqual({
+      [other.id]: { [key]: "retryable" },
+    });
+    store.getState().archiveChat(other.id);
+    store.getState().deleteAllArchivedChats();
+    expect(store.getState().draftActionFailuresByChatId).toEqual({});
+  });
+
+  test.each(["loadState", "syncState"] as const)(
+    "prunes deleted chat feedback during %s without losing retained feedback",
+    (hydrate) => {
+      const { store, chat } = setup();
+      const other = store
+        .getState()
+        .createChat({ workspaceName: appIdentity().workspace });
+      const follower = setup().store;
+      store.getState().setDraftActionFailure(chat.id, key, "blocked");
+      store.getState().setDraftActionFailure(other.id, key, "retryable");
+      follower.getState().deleteChat(chat.id);
+      store.getState()[hydrate]();
+      expect(store.getState().draftActionFailuresByChatId).toEqual({
+        [other.id]: { [key]: "retryable" },
+      });
+    }
+  );
+
+  test("clears feedback when the current chat content is explicitly reset", async () => {
+    vi.stubGlobal("sessionStorage", createMockStorage());
+    vi.stubGlobal("navigator", {
+      locks: {
+        request: async (
+          name: string,
+          options: LockOptions,
+          action: (lock: Lock | null) => unknown
+        ) => action({ name, mode: options.mode ?? "exclusive" }),
+        query: async () => ({ held: [], pending: [] }),
+      },
+    });
+    const { store, chat } = setup();
+    store.getState().setDraftActionFailure(chat.id, key, "blocked");
+    expect(store.getState().draftActionFailuresByChatId?.[chat.id]?.[key]).toBe(
+      "blocked"
+    );
+    await store.getState().flushRunPersistence();
+    expect(
+      await store.getState().freeAgentStorage({ resetCurrentChat: true })
+    ).toBe(true);
+    expect(store.getState().draftActionFailuresByChatId).toEqual({});
+    store.getState().setWorkspaceName(undefined);
   });
 });
 
@@ -6793,6 +7610,161 @@ describe("useAgentStore (Zustand)", () => {
   });
 
   test.each(["opened", "applied"] as const)(
+    "persists an approval draft's %s receipt without treating it as saved configuration",
+    (outcome) => {
+      const store = createAgentStore();
+      s(store).setWorkspaceName("workspaces/alpha", "first@example.com");
+      const chat = s(store).createChat({ workspaceName: "workspaces/alpha" });
+      const message = s(store).addMessage({
+        chatId: chat.id,
+        role: "assistant",
+        metadata: {
+          actions: [{ kind: "draft-approval-rule", draftId: "approval-1" }],
+        },
+      })!;
+      const receipt = { draftId: "approval-1", outcome };
+      expect(
+        s(store).recordApprovalRuleDraftHandoff(
+          chat.id,
+          message.id,
+          "approval-1",
+          outcome
+        )?.metadata?.approvalRuleDraftHandoff
+      ).toEqual(receipt);
+      expect(
+        s(store).recordApprovalRuleDraftHandoff(
+          chat.id,
+          message.id,
+          "approval-1",
+          outcome === "opened" ? "applied" : "opened"
+        )?.metadata?.approvalRuleDraftHandoff
+      ).toEqual(receipt);
+      const reloaded = createAgentStore();
+      s(reloaded).setWorkspaceName("workspaces/alpha", "first@example.com");
+      expect(s(reloaded).getMessages(chat.id)[0].metadata).toEqual({
+        actions: [{ kind: "draft-approval-rule", draftId: "approval-1" }],
+        approvalRuleDraftHandoff: receipt,
+      });
+      s(reloaded).setWorkspaceName("workspaces/alpha", "second@example.com");
+      expect(
+        s(reloaded).recordApprovalRuleDraftHandoff(
+          chat.id,
+          message.id,
+          "approval-1",
+          outcome
+        )
+      ).toBeNull();
+    }
+  );
+  test("refuses approval receipts for other drafts, messages, roles, or workspaces", () => {
+    const store = createAgentStore();
+    s(store).setWorkspaceName("workspaces/alpha");
+    const chat = s(store).createChat({ workspaceName: "workspaces/alpha" });
+    const action = {
+      kind: "draft-approval-rule" as const,
+      draftId: "approval-1",
+    };
+    const assistant = s(store).addMessage({
+      chatId: chat.id,
+      role: "assistant",
+      metadata: { actions: [action] },
+    })!;
+    const user = s(store).addMessage({
+      chatId: chat.id,
+      role: "user",
+      metadata: { actions: [action] },
+    })!;
+    const missingAction = s(store).addMessage({
+      chatId: chat.id,
+      role: "assistant",
+    })!;
+    for (const [chatId, messageId, draftId] of [
+      [chat.id, assistant.id, "other"],
+      [chat.id, user.id, "approval-1"],
+      [chat.id, missingAction.id, "approval-1"],
+      ["other", assistant.id, "approval-1"],
+    ]) {
+      expect(
+        s(store).recordApprovalRuleDraftHandoff(
+          chatId,
+          messageId,
+          draftId,
+          "opened"
+        )
+      ).toBeNull();
+    }
+    store.setState({ workspaceName: "workspaces/beta" });
+    expect(
+      s(store).recordApprovalRuleDraftHandoff(
+        chat.id,
+        assistant.id,
+        "approval-1",
+        "opened"
+      )
+    ).toBeNull();
+  });
+  test("hydrates approval receipts without saved flags or executable authority", () => {
+    const store = createAgentStore();
+    s(store).setWorkspaceName("workspaces/alpha");
+    const chatId = s(store).currentChatId!;
+    s(store).addMessage({
+      chatId,
+      role: "assistant",
+      metadata: {
+        actions: [{ kind: "draft-approval-rule", draftId: "approval-1" }],
+      },
+    });
+    const key = getAgentStateKey("workspaces/alpha");
+    const raw = JSON.parse(localStorage.getItem(key)!);
+    raw.messagesByChatId[chatId][0].metadata.approvalRuleDraftHandoff = {
+      draftId: "approval-1",
+      outcome: "opened",
+      created: true,
+      active: true,
+      apply: "untrusted",
+    };
+    localStorage.setItem(key, JSON.stringify(raw));
+    const reloaded = createAgentStore();
+    s(reloaded).setWorkspaceName("workspaces/alpha");
+    expect(
+      s(reloaded).getMessages(chatId)[0].metadata?.approvalRuleDraftHandoff
+    ).toEqual({ draftId: "approval-1", outcome: "opened" });
+  });
+  test.each([
+    { receipt: { draftId: "other", outcome: "opened" } },
+    { receipt: { draftId: "approval-1", outcome: "saved" } },
+    { receipt: { draftId: "approval-1", outcome: "active" } },
+    { receipt: { outcome: "applied" } },
+    { receipt: { draftId: "approval-1", outcome: "opened" }, role: "user" },
+    { receipt: { draftId: "approval-1", outcome: "opened" }, actions: [] },
+  ])(
+    "drops invalid persisted approval handoff $receipt",
+    ({ receipt, role, actions }) => {
+      const store = createAgentStore();
+      s(store).setWorkspaceName("workspaces/alpha");
+      const chatId = s(store).currentChatId!;
+      s(store).addMessage({
+        chatId,
+        role: "assistant",
+        metadata: {
+          actions: [{ kind: "draft-approval-rule", draftId: "approval-1" }],
+        },
+      });
+      const key = getAgentStateKey("workspaces/alpha");
+      const raw = JSON.parse(localStorage.getItem(key)!);
+      const saved = raw.messagesByChatId[chatId][0];
+      saved.metadata.approvalRuleDraftHandoff = receipt;
+      if (role) saved.role = role;
+      if (actions) saved.metadata.actions = actions;
+      localStorage.setItem(key, JSON.stringify(raw));
+      const reloaded = createAgentStore();
+      s(reloaded).setWorkspaceName("workspaces/alpha");
+      expect(
+        s(reloaded).getMessages(chatId)[0].metadata?.approvalRuleDraftHandoff
+      ).toBeUndefined();
+    }
+  );
+  test.each(["opened", "applied"] as const)(
     "persists a masking rule draft's %s handoff without replacing its first outcome",
     (outcome) => {
       const store = createAgentStore();
@@ -8727,6 +9699,86 @@ describe("useAgentStore (Zustand)", () => {
     }
   );
 
+  test("preserves Project input interpretation after rehydration without preselecting a resource", () => {
+    const store = createAgentStore();
+    s(store).setWorkspaceName("workspaces/acme");
+    const chat = s(store).createChat({ context: "workspaces/acme" });
+    s(store).awaitUser(chat.id, {
+      toolCallId: "ask-project",
+      prompt: "Which project?",
+      kind: "input",
+      inputResourceKind: "project",
+    });
+    const restored = createAgentStore();
+    s(restored).setWorkspaceName("workspaces/acme");
+    expect(s(restored).getPendingAsk(chat.id)).toMatchObject({
+      kind: "input",
+      inputResourceKind: "project",
+    });
+    expect(s(restored).getPendingAsk(chat.id)?.defaultResource).toBeUndefined();
+    expect(s(restored).getPendingAsk(chat.id)?.resourceProject).toBeUndefined();
+    s(store).syncState();
+    expect(s(store).getPendingAsk(chat.id)).toMatchObject({
+      kind: "input",
+      inputResourceKind: "project",
+    });
+  });
+
+  test.each([
+    { kind: "confirm" },
+    { kind: "choose", options: [{ label: "Orders", value: "orders" }] },
+    { kind: "choose" },
+    { kind: "unknown" },
+    { inputResourceKind: "database" },
+    { inputResourceKind: null },
+    { options: [] },
+    { defaultValue: "projects/orders" },
+    {
+      defaultResource: {
+        kind: "project",
+        name: "projects/orders",
+        project: "projects/orders",
+        label: "Orders",
+      },
+    },
+    { resourceProject: "projects/orders" },
+    { apiPermission: { actionId: "action", operationId: "write" } },
+    { resourceKind: "database" },
+    { confirmLabel: "Continue" },
+    { cancelLabel: "Cancel" },
+  ])(
+    "drops malformed persisted Project input interpretation: %j",
+    (metadata) => {
+      localStorage.setItem(
+        getAgentStateKey("workspaces/acme"),
+        JSON.stringify({
+          currentChatId: "project-input",
+          chats: [
+            {
+              id: "project-input",
+              context: "workspaces/acme",
+              status: "awaiting_user",
+            },
+          ],
+          pendingAskByChatId: {
+            "project-input": {
+              toolCallId: "ask-project",
+              prompt: "Which project?",
+              kind: "input",
+              inputResourceKind: "project",
+              ...metadata,
+            },
+          },
+        })
+      );
+      const store = createAgentStore();
+      s(store).setWorkspaceName("workspaces/acme");
+      expect(s(store).getPendingAsk("project-input")).not.toHaveProperty(
+        "inputResourceKind"
+      );
+    }
+  );
+
   test.each([
     { kind: "input", defaultValue: "instances/prod/databases/other" },
     { kind: "confirm", defaultValue: "instances/prod/databases/orders" },
@@ -9631,6 +10683,140 @@ describe("useAgentStore (Zustand)", () => {
     expect(s(store).currentChatId).toBeNull();
   });
 
+  test.each(
+    ["archive", "unarchive", "delete"].flatMap((operation) =>
+      ["projects/orders", "workspaces/alpha"].map((context) => ({
+        operation,
+        context,
+      }))
+    )
+  )(
+    "$operation bulk chats only in exact context $context without touching colliding history",
+    ({ operation, context }) => {
+      vi.stubGlobal("navigator", {});
+      const store = createAgentStore();
+      s(store).setWorkspaceName("workspaces/alpha");
+      const unscopedId = s(store).currentChatId!;
+      const archived = operation !== "archive";
+      s(store).renameChat(unscopedId, "Same thread");
+      if (archived) s(store).archiveChat(unscopedId);
+      const targets = [0, 1].map(() =>
+        s(store).createChat({
+          title: "Same thread",
+          context,
+          archived,
+          select: false,
+        })
+      );
+      const foreign = [
+        s(store).getChat(unscopedId)!,
+        ...["projects/orders", "projects/orders-other", "workspaces/alpha"]
+          .filter((candidate) => candidate !== context)
+          .map((candidate) =>
+            s(store).createChat({
+              title: "Same thread",
+              context: candidate,
+              archived,
+              select: false,
+            })
+          ),
+      ];
+      const page = { path: "/sql-editor", title: "Editor" };
+      const controllers = new Map<string, AbortController>();
+      for (const chat of foreign) {
+        s(store).setDraft(chat.id, { text: "Keep this draft" });
+        s(store).addMessage({
+          chatId: chat.id,
+          role: "user",
+          content: "Keep this history",
+        });
+        s(store).queueUserMessage({
+          chatId: chat.id,
+          text: "Keep this queued request",
+          page,
+        });
+        const controller = new AbortController();
+        controllers.set(chat.id, controller);
+        s(store).setAbortController(chat.id, controller);
+        if (!archived) {
+          s(store).startChatRun(chat.id, page, { runId: `run-${chat.id}` });
+          s(store).awaitUser(chat.id, {
+            kind: "confirm",
+            toolCallId: "permission",
+            prompt: "Allow this query?",
+            apiPermission: {
+              actionId: `permission-${chat.id}`,
+              operationId: "SQLService/Query",
+            },
+          });
+          expect(
+            s(store).enqueueFollowUp({
+              chatId: chat.id,
+              text: "Keep this follow-up",
+              page,
+            })
+          ).not.toBeNull();
+        }
+      }
+      s(store).setCurrentChat(foreign[0].id);
+      const before = s(store);
+      for (const { id } of foreign) {
+        expect(before.queuedUserMessagesByChatId[id]?.text).toBe(
+          "Keep this queued request"
+        );
+        if (!archived) {
+          expect(before.getPendingAsk(id)?.apiPermission?.actionId).toBe(
+            `permission-${id}`
+          );
+          expect(before.followUpQueuesByChatId[id]?.messages).toHaveLength(1);
+        }
+      }
+      const preserved = foreign.map(({ id }) => ({
+        id,
+        chat: structuredClone(before.getChat(id)),
+        messages: structuredClone(before.getMessages(id)),
+        draft: structuredClone(before.getDraft(id)),
+        queued: structuredClone(before.queuedUserMessagesByChatId[id]),
+        followUps: structuredClone(before.followUpQueuesByChatId[id]),
+        ask: structuredClone(before.getPendingAsk(id)),
+      }));
+      expect(new Set(s(store).chats.map((chat) => chat.title)).size).toBe(1);
+
+      const count =
+        operation === "archive"
+          ? s(store).archiveAllActiveChats(context)
+          : operation === "unarchive"
+            ? s(store).unarchiveAllArchivedChats(context)
+            : s(store).deleteAllArchivedChats(context);
+
+      expect(count).toBe(2);
+      for (const chat of targets) {
+        if (operation === "delete")
+          expect(s(store).getChat(chat.id)).toBeNull();
+        else
+          expect(s(store).getChat(chat.id)?.archived).toBe(
+            operation === "archive"
+          );
+      }
+      expect(s(store).currentChatId).toBe(foreign[0].id);
+      for (const saved of preserved) {
+        const state = s(store);
+        expect(state.getChat(saved.id)).toEqual(saved.chat);
+        expect(state.getMessages(saved.id)).toEqual(saved.messages);
+        expect(state.getDraft(saved.id)).toEqual(saved.draft);
+        expect(state.queuedUserMessagesByChatId[saved.id]).toEqual(
+          saved.queued
+        );
+        expect(state.followUpQueuesByChatId[saved.id]).toEqual(saved.followUps);
+        expect(state.getPendingAsk(saved.id)).toEqual(saved.ask);
+        expect(state.getAbortController(saved.id)).toBe(
+          controllers.get(saved.id)
+        );
+        expect(controllers.get(saved.id)?.signal.aborted).toBe(false);
+      }
+    }
+  );
+
   test("tracks abort controllers per chat and cancels only the requested chat", () => {
     const store = createAgentStore();
     const firstChatId = s(store).currentChatId!;
@@ -10445,6 +11631,8 @@ describe("cross-tab Agent history", () => {
   });
 
   test.each([
+    ["approval-rule", "approvalRuleDraftHandoff", "opened"],
+    ["approval-rule", "approvalRuleDraftHandoff", "applied"],
     ["masking-rule", "maskingRuleDraftHandoff", "opened"],
     ["masking-rule", "maskingRuleDraftHandoff", "applied"],
     ["masking-exemption", "maskingExemptionDraftHandoff", "opened"],
@@ -10469,26 +11657,33 @@ describe("cross-tab Agent history", () => {
       s(follower).syncState();
 
       const receipt =
-        kind === "masking-rule"
-          ? s(follower).recordMaskingRuleDraftHandoff(
+        kind === "approval-rule"
+          ? s(follower).recordApprovalRuleDraftHandoff(
               chat.id,
               message.id,
               "draft-1",
               outcome
             )
-          : kind === "masking-exemption"
-            ? s(follower).recordMaskingExemptionDraftHandoff(
+          : kind === "masking-rule"
+            ? s(follower).recordMaskingRuleDraftHandoff(
                 chat.id,
                 message.id,
                 "draft-1",
                 outcome
               )
-            : s(follower).recordSemanticTypeDraftHandoff(
-                chat.id,
-                message.id,
-                "draft-1",
-                outcome
-              );
+            : kind === "masking-exemption"
+              ? s(follower).recordMaskingExemptionDraftHandoff(
+                  chat.id,
+                  message.id,
+                  "draft-1",
+                  outcome
+                )
+              : s(follower).recordSemanticTypeDraftHandoff(
+                  chat.id,
+                  message.id,
+                  "draft-1",
+                  outcome
+                );
       expect(receipt?.metadata?.[key]).toEqual({ draftId: "draft-1", outcome });
       s(writer).addMessage({
         chatId: chat.id,
@@ -11659,6 +12854,104 @@ describe("automatic history cleanup integration", () => {
     s(store).setWorkspaceName(workspaceName);
     return store;
   };
+
+  test("previously imported SQL transcripts remain readable and read-only after migration is deferred", async () => {
+    const { storageKeyAiConversations } = await import("@/utils/storage-keys");
+    const sourceKey = storageKeyAiConversations(workspaceName, TEST_USER_EMAIL);
+    const source = '{"version":1,"conversations":[]}';
+    mockStorage.setItem(sourceKey, source);
+    const chat: AgentChat = {
+      id: "legacy-sql:existing",
+      title: "Saved SQL transcript",
+      context: "projects/orders",
+      workspaceName,
+      createdTs: 10,
+      updatedTs: 12,
+      archived: true,
+      status: "idle",
+      totalTokensUsed: 0,
+      legacySqlImport: {
+        version: 1,
+        sourceId: "existing",
+        readOnly: true,
+        instance: "instances/main",
+        database: "orders",
+      },
+    };
+    const message: AgentMessage = {
+      id: "answer",
+      chatId: chat.id,
+      role: "assistant",
+      createdTs: 12,
+      content: "SELECT * FROM orders;",
+      metadata: { legacySqlStatus: "DONE" },
+    };
+    mockStorage.setItem(
+      getAgentStateKey(workspaceName),
+      JSON.stringify({
+        currentChatId: null,
+        chats: [chat],
+        messagesByChatId: { [chat.id]: [message] },
+        legacySqlSourceIds: ["existing"],
+      })
+    );
+    const store = create();
+    expect(s(store).getChat(chat.id)).toMatchObject(chat);
+    expect(s(store).getMessages(chat.id)).toEqual([message]);
+    s(store).renameChat(chat.id, "Renamed SQL transcript");
+    s(store).unarchiveChat(chat.id);
+    const page = { path: "/sql-editor", title: "SQL Editor" };
+    expect(
+      s(store).addMessage({
+        chatId: chat.id,
+        role: "user",
+        content: "Do not run",
+      })
+    ).toBeNull();
+    expect(
+      s(store).appendToolCall(chat.id, message.id, {
+        id: "tool",
+        name: "get_skill",
+        arguments: "{}",
+      })
+    ).toBeNull();
+    expect(
+      s(store).appendContinueActions(
+        chat.id,
+        message.id,
+        [{ kind: "continue", prompt: "Continue?" }],
+        []
+      )
+    ).toBeNull();
+    s(store).queueUserMessage({ chatId: chat.id, text: "Do not queue", page });
+    expect(s(store).queuedUserMessagesByChatId[chat.id]).toBeUndefined();
+    expect(
+      s(store).enqueueFollowUp({ chatId: chat.id, text: "Do not queue", page })
+    ).toBeNull();
+    s(store).startChatRun(chat.id, page);
+    expect(s(store).getChat(chat.id)?.status).toBe("idle");
+    expect(
+      await s(store).beginChatRun(chat.id, "request", {
+        page,
+        references: [],
+        runMode: "default",
+      })
+    ).toBeNull();
+    await s(store).flushRunPersistence();
+    const reloaded = create();
+    expect(s(reloaded).getChat(chat.id)).toMatchObject({
+      ...chat,
+      title: "Renamed SQL transcript",
+      archived: false,
+      updatedTs: s(store).getChat(chat.id)!.updatedTs,
+    });
+    expect(s(reloaded).getMessages(chat.id)).toEqual([message]);
+    expect(
+      JSON.parse(mockStorage.getItem(getAgentStateKey(workspaceName))!)
+        .legacySqlSourceIds
+    ).toEqual(["existing"]);
+    expect(mockStorage.getItem(sourceKey)).toBe(source);
+  });
 
   test.each(["updated", "cleared"] as const)(
     "a delayed progress save preserves a draft %s after the save was scheduled",

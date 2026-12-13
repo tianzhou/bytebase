@@ -1,0 +1,310 @@
+package drivers
+
+import (
+	"context"
+	"errors"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"connectrpc.com/connect"
+	omnianalysis "github.com/bytebase/omni/analysis"
+	dorisdriver "github.com/bytebase/omni/doris/driver"
+	odriver "github.com/bytebase/omni/driver"
+	esanalysis "github.com/bytebase/omni/elasticsearch/analysis"
+	mariadbdriver "github.com/bytebase/omni/mariadb/driver"
+	metadatapb "github.com/bytebase/omni/metadata"
+	mysqldriver "github.com/bytebase/omni/mysql/driver"
+	oceanbasedriver "github.com/bytebase/omni/oceanbase/driver"
+	starrocksdriver "github.com/bytebase/omni/starrocks/driver"
+	tidbdriver "github.com/bytebase/omni/tidb/driver"
+	"github.com/stretchr/testify/require"
+
+	storepb "github.com/bytebase/bytebase/backend/generated-go/store"
+	v1pb "github.com/bytebase/bytebase/backend/generated-go/v1"
+	"github.com/bytebase/bytebase/backend/plugin/db"
+)
+
+func TestOpenRoutesToTheEngineDriver(t *testing.T) {
+	ctx := context.Background()
+	for engine, want := range map[storepb.Engine]odriver.Driver{
+		storepb.Engine_MYSQL:     (*mysqldriver.Driver)(nil),
+		storepb.Engine_MARIADB:   (*mariadbdriver.Driver)(nil),
+		storepb.Engine_OCEANBASE: (*oceanbasedriver.Driver)(nil),
+		storepb.Engine_TIDB:      (*tidbdriver.Driver)(nil),
+		storepb.Engine_DORIS:     (*dorisdriver.Driver)(nil),
+		storepb.Engine_STARROCKS: (*starrocksdriver.Driver)(nil),
+	} {
+		config := testConnection()
+		config.DataSource.ExtraConnectionParameters = nil
+		opened, err := Open(ctx, engine, config)
+		require.NoError(t, err)
+		require.IsType(t, want, opened.(*Driver).Driver)
+		require.NoError(t, opened.Close(ctx))
+	}
+}
+
+func TestOpenClosesWhatConfigAcquired(t *testing.T) {
+	ctx := context.Background()
+	closed := 0
+	var opened *fakeDriver
+	var openErr error
+	s := spec{
+		engine: odriver.NewEngine[odriver.NoOptions](func(context.Context, odriver.Config) (*fakeDriver, error) {
+			return opened, openErr
+		}, nil),
+		config: []step{func(o *opening) error {
+			o.d.closers = append(o.d.closers, func() error { closed++; return nil })
+			return nil
+		}},
+	}
+	openErr = errors.New("open failed")
+	_, err := openSpec(ctx, s, db.ConnectionConfig{})
+	require.EqualError(t, err, "open failed")
+	require.Equal(t, 1, closed)
+
+	opened, openErr = &fakeDriver{}, nil
+	session := &fakeSession{}
+	d, err := openSpec(ctx, s, db.ConnectionConfig{})
+	require.NoError(t, err)
+	d.(*Driver).session = session
+	require.NoError(t, d.Close(ctx))
+	require.True(t, session.closed)
+	require.True(t, opened.closed)
+	require.Equal(t, 2, closed)
+}
+
+type capableDriver struct{ fakeDriver }
+
+func (*capableDriver) CountAffectedRows(context.Context, string) (int64, error) { return 3, nil }
+func (*capableDriver) Probe(context.Context, string, odriver.ProbeOptions) (*odriver.Result, error) {
+	return &odriver.Result{}, nil
+}
+func (*capableDriver) OwnsPrivateDatabaseLink(context.Context) (bool, error) { return true, nil }
+func (*capableDriver) Activity(context.Context, string) (*odriver.Activity, error) {
+	return &odriver.Activity{}, nil
+}
+
+func TestDriverCapabilities(t *testing.T) {
+	ctx := context.Background()
+	plain := fakeOmni(&fakeDriver{})
+	_, ok := db.As[odriver.Prober](plain)
+	require.False(t, ok)
+	_, ok = db.As[odriver.ActivityReader](plain)
+	require.False(t, ok)
+	_, err := fakeOmni(struct{ odriver.Driver }{}).Execute(ctx, "SELECT 1", db.ExecuteOptions{})
+	require.Equal(t, connect.CodeUnimplemented, connect.CodeOf(err))
+
+	capable := fakeOmni(&capableDriver{})
+	prober, ok := db.As[odriver.Prober](capable)
+	require.True(t, ok)
+	// The advisor asks the probe it holds for the driver's other capabilities.
+	_, ok = db.As[odriver.RowEstimator](prober)
+	require.True(t, ok)
+	_, ok = db.As[odriver.PrivateDatabaseLinkOwner](capable)
+	require.True(t, ok)
+
+	_, ok = db.As[odriver.ActivityReader](capable)
+	require.True(t, ok)
+}
+
+// checkedSession survives the errors usable accepts.
+type checkedSession struct {
+	fakeSession
+	usable func(err error) bool
+}
+
+func (s *checkedSession) Usable(_ context.Context, _ []*odriver.Result, err error) bool {
+	return s.usable(err)
+}
+
+func TestQuerySession(t *testing.T) {
+	ctx := context.Background()
+	failed := errors.New("failed")
+
+	t.Run("one session serves serialized queries", func(t *testing.T) {
+		var running, overlapped atomic.Int32
+		session := &fakeSession{queryFn: func(context.Context, string) ([]*odriver.Result, error) {
+			if running.Add(1) > 1 {
+				overlapped.Add(1)
+			}
+			time.Sleep(time.Millisecond)
+			running.Add(-1)
+			return nil, nil
+		}}
+		fake := &fakeDriver{sessions: []*fakeSession{session}}
+		d := fakeOmni(fake)
+		var wg sync.WaitGroup
+		for range 4 {
+			wg.Go(func() { _, _ = d.QueryConn(ctx, "SELECT 1", db.QueryContext{}) })
+		}
+		wg.Wait()
+		require.Equal(t, 1, fake.opened)
+		require.Zero(t, overlapped.Load())
+		require.False(t, session.closed)
+	})
+
+	t.Run("a failed query drops the session and answers no results", func(t *testing.T) {
+		session := &fakeSession{queryFn: func(context.Context, string) ([]*odriver.Result, error) {
+			return []*odriver.Result{{Statement: "SELECT 1"}}, failed
+		}}
+		fake := &fakeDriver{sessions: []*fakeSession{session}}
+		d := fakeOmni(fake)
+		results, err := d.QueryConn(ctx, "SELECT 1", db.QueryContext{})
+		require.ErrorIs(t, err, failed)
+		require.Nil(t, results)
+		require.True(t, session.closed)
+		_, err = d.QueryConn(ctx, "SELECT 1", db.QueryContext{})
+		require.NoError(t, err)
+		require.Equal(t, 2, fake.opened)
+	})
+
+	t.Run("a session that can tell decides", func(t *testing.T) {
+		session := &checkedSession{usable: func(err error) bool { return err != nil }}
+		session.queryFn = func(context.Context, string) ([]*odriver.Result, error) { return nil, failed }
+		d := fakeOmni(&fakeDriver{})
+		d.session = session
+		_, err := d.QueryConn(ctx, "SELECT 1", db.QueryContext{})
+		require.ErrorIs(t, err, failed)
+		require.Same(t, session, d.session)
+		session.queryFn = nil
+		_, err = d.QueryConn(ctx, "SELECT 1", db.QueryContext{})
+		require.NoError(t, err)
+		require.True(t, session.closed)
+		require.Nil(t, d.session)
+	})
+
+	t.Run("a context that ended drops the session", func(t *testing.T) {
+		canceled, cancel := context.WithCancel(ctx)
+		cancel()
+		session := &checkedSession{usable: func(error) bool { return true }}
+		d := fakeOmni(&fakeDriver{})
+		d.session = session
+		_, err := d.QueryConn(canceled, "SELECT 1", db.QueryContext{})
+		require.NoError(t, err)
+		require.True(t, session.closed)
+		require.Nil(t, d.session)
+	})
+
+	t.Run("an open failure is the call's", func(t *testing.T) {
+		_, err := fakeOmni(&fakeDriver{sessionErr: failed}).QueryConn(ctx, "SELECT 1", db.QueryContext{})
+		require.ErrorIs(t, err, failed)
+	})
+}
+
+type syncingDriver struct{ fakeDriver }
+
+func (*syncingDriver) SyncInstance(context.Context) (*odriver.Instance, error) {
+	limit, until, attribute := int32(10), "2030-01-01", "SUPERUSER"
+	return &odriver.Instance{
+		Version:                    "8.0.0",
+		LowerCaseTableNames:        1,
+		CaseSensitiveDatabaseNames: true,
+		Databases:                  []*metadatapb.DatabaseSchemaMetadata{{Name: "app"}},
+		Roles:                      []*odriver.Role{{Name: "admin", ConnectionLimit: &limit, ValidUntil: &until, Attribute: &attribute}},
+	}, nil
+}
+
+func (*syncingDriver) SyncDatabase(context.Context) (*metadatapb.DatabaseSchemaMetadata, error) {
+	return nil, odriver.ErrNotFound
+}
+
+func TestSync(t *testing.T) {
+	ctx := context.Background()
+	d := fakeOmni(&syncingDriver{})
+	instance, err := d.SyncInstance(ctx)
+	require.NoError(t, err)
+	require.Equal(t, "8.0.0", instance.Version)
+	require.Equal(t, "app", instance.Databases[0].Name)
+	require.Equal(t, int32(1), instance.Metadata.GetMysqlLowerCaseTableNames())
+	require.True(t, instance.Metadata.GetCaseSensitiveDatabaseNames())
+	role := instance.Metadata.GetRoles()[0]
+	require.Equal(t, "admin", role.GetName())
+	require.Equal(t, int32(10), role.GetConnectionLimit())
+	require.Equal(t, "2030-01-01", role.GetValidUntil())
+	require.Equal(t, "SUPERUSER", role.GetAttribute())
+
+	_, err = d.SyncDBSchema(ctx)
+	require.ErrorIs(t, err, odriver.ErrNotFound)
+	// A driver that renders no DDL dumps nothing.
+	require.NoError(t, d.Dump(ctx, nil, nil))
+}
+
+// TestExplainFormats pins which engines are refused an explain request
+// outright. An explain request skips the read-only validation an ordinary query
+// gets, on the understanding that the driver turns the statement into a plan, so
+// an engine whose driver would run the statement as written has to report no
+// format at all.
+func TestExplainFormats(t *testing.T) {
+	formats := func(engine storepb.Engine) []omnianalysis.ExplainFormat {
+		e, ok := Capability[odriver.Engine](engine)
+		require.True(t, ok, engine)
+		return e.ExplainFormats()
+	}
+	for _, engine := range []storepb.Engine{
+		storepb.Engine_REDIS,
+		storepb.Engine_DYNAMODB,
+		storepb.Engine_CASSANDRA,
+	} {
+		require.Emptyf(t, formats(engine), "%v", engine)
+	}
+	// Elasticsearch has one plan and it is its profile, which it states only
+	// for a search it ran: explaining there runs the search, and the driver
+	// refuses to profile anything that is not one.
+	require.Equal(t, []omnianalysis.ExplainFormat{omnianalysis.ExplainFormatJSON}, formats(storepb.Engine_ELASTICSEARCH))
+	// Databricks plans a statement through its own SQL, so it takes the text
+	// plan every engine without a reader of its own reports.
+	require.Equal(t, []omnianalysis.ExplainFormat{omnianalysis.ExplainFormatText}, formats(storepb.Engine_DATABRICKS))
+}
+
+// TestElasticsearchReadsFieldMappings pins that an opened Elasticsearch
+// driver offers the field mapping reader data masking asks for through db.As.
+func TestElasticsearchReadsFieldMappings(t *testing.T) {
+	driver, err := Open(context.Background(), storepb.Engine_ELASTICSEARCH, db.ConnectionConfig{DataSource: &storepb.DataSource{Host: "localhost", Port: "9200"}})
+	require.NoError(t, err)
+	defer func() { _ = driver.Close(context.Background()) }()
+	_, ok := db.As[interface {
+		FieldMappings(ctx context.Context, tables []string) (esanalysis.Mappings, error)
+	}](driver)
+	require.True(t, ok)
+}
+
+func TestQueryReportsAFailedStatementOnItsResult(t *testing.T) {
+	for engine, queryContext := range map[storepb.Engine]db.QueryContext{
+		storepb.Engine_COSMOSDB:      {Container: "cities"},
+		storepb.Engine_ELASTICSEARCH: {},
+	} {
+		session := &fakeSession{results: []*odriver.Result{
+			{Statement: "first", Columns: []odriver.Column{{Name: "result"}}, Rows: [][]odriver.Value{{{Kind: odriver.String, String: "ok"}}}},
+			{Statement: "second", Err: errors.New("not found")},
+		}}
+		results, err := fakeOmni(&fakeDriver{sessions: []*fakeSession{session}}).QueryConn(context.Background(), "SELECT * FROM c", queryContext)
+		require.NoError(t, err, engine)
+		require.Len(t, results, 2, engine)
+		require.Empty(t, results[0].Error, engine)
+		require.Equal(t, int64(1), results[0].RowsCount, engine)
+		require.Equal(t, "second", results[1].Statement, engine)
+		require.Equal(t, "not found", results[1].Error, engine)
+	}
+}
+
+func TestRedisRunCommandsOn(t *testing.T) {
+	query := func(session *fakeSession, runOn v1pb.QueryOption_RedisRunCommandsOn) error {
+		_, err := fakeOmni(&fakeDriver{sessions: []*fakeSession{session}}).QueryConn(context.Background(), "DBSIZE", db.QueryContext{
+			Option: &v1pb.QueryOption{RedisRunCommandsOn: runOn},
+		})
+		return err
+	}
+	for runOn, allNodes := range map[v1pb.QueryOption_RedisRunCommandsOn]bool{
+		v1pb.QueryOption_REDIS_RUN_COMMANDS_ON_UNSPECIFIED: false,
+		v1pb.QueryOption_SINGLE_NODE:                       false,
+		v1pb.QueryOption_ALL_NODES:                         true,
+	} {
+		session := &fakeSession{}
+		require.NoError(t, query(session, runOn))
+		require.Equal(t, allNodes, session.opts.AllNodes)
+	}
+
+	require.ErrorContains(t, query(&fakeSession{}, 99), "unknown RedisRunCommandOn enum")
+}

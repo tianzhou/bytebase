@@ -86,13 +86,36 @@
       "unknown": "结果未知",
       "verifying": "请求状态尚未核实"
     },
+    "approval-rule-draft": {
+      "append-warning": "新规则将追加到末尾。前面匹配的规则可能优先生效。",
+      "applied": "已应用到草稿",
+      "apply": "应用到草稿",
+      "edit-note": "原位更新此规则。其他规则和规则顺序保持不变。",
+      "handoff-note": "打开或应用草稿不会保存规则。",
+      "inactive": "此草稿已不可用。请让 Agent 重新准备。",
+      "no-approval-title": "无需审批",
+      "no-approval-warning": "匹配此规则的请求无需审批。",
+      "open": "打开审批规则草稿",
+      "opened": "已打开草稿",
+      "source": "请求类型",
+      "steps": "审批步骤",
+      "unavailable": "无法应用此草稿。编辑器、权限或配置可能已更改。请检查当前表单并让 Agent 重新准备。",
+      "unsaved": "尚未保存。选择创建之前请检查此规则。",
+      "unsaved-edit": "尚未保存。选择更新之前请检查更改。"
+    },
     "archive-all-chats": "归档所有对话",
     "archive-all-chats-confirmation": "归档所有对话（{{count}} 个）？",
     "archive-chat": "归档对话",
     "archive-chat-confirmation": "归档此对话？",
+    "archive-chat-consequences": "永久丢弃排队中的后续消息和 SQL 修复草稿，并可能结束待处理的运行或审批。",
     "archived-only-chats": "查看已归档对话",
     "args": "参数",
     "assistant-title": "AI 助手",
+    "attention": {
+      "needs-attention": "需要关注",
+      "needs-input": "Agent 需要您的反馈",
+      "review-request": "请先查看此请求，再继续。"
+    },
     "cancel": "取消",
     "cancel-request": "取消请求",
     "chat-archived-notice": "此对话已归档。",
@@ -153,7 +176,16 @@
       "plan-risks": "此计划是否存在审核或部署风险？",
       "plan-status": "当前的审核和发布状态是什么？",
       "project-heading": "询问此项目",
-      "resource-unavailable": "此资源不可引用。"
+      "resource-unavailable": "此资源不可引用。",
+      "sql-explain-selection": "解释所选 SQL",
+      "sql-explore-database": "探索此数据库",
+      "sql-find-database": "显示此项目中的数据库",
+      "sql-fix-error": "帮我修复 SQL 错误",
+      "sql-heading": "询问 SQL",
+      "sql-improve-selection": "提出改进建议",
+      "sql-review-selection": "检查所选 SQL 中的问题",
+      "sql-table-relationships": "解释表之间的关系",
+      "sql-write-query": "帮我编写查询"
     },
     "custom-input-label": "详情",
     "custom-input-placeholder": "输入内容",
@@ -162,9 +194,13 @@
     "delete-all-chats-confirmation": "删除所有已归档对话（{{count}} 个）？此操作无法撤销。",
     "delete-chat": "删除对话",
     "delete-chat-confirmation": "确定要删除此对话吗？此操作无法撤销。",
+    "delete-chat-title": "删除“{{title}}”？",
     "diagnostic-help": {
       "ask-agent": "询问 Agent",
       "scope-mismatch": "此诊断对话已绑定原始资源。请为其他资源发起新的帮助请求。"
+    },
+    "draft-handoff": {
+      "retry-hint": "未能打开或应用此草稿。请检查当前页面和权限后重试。"
     },
     "empty-chat": {
       "project-heading": "我能为这个项目做些什么？",
@@ -255,10 +291,10 @@
         "workspace": "工作空间内的所有数据库"
       },
       "semantic-type-choice": {
-        "create": "创建自定义脱敏类型…",
-        "create-description": "按所需脱敏配置准备新的语义类型。",
-        "create-placeholder": "描述希望如何对数据进行脱敏",
-        "question": "应使用哪种语义类型对这些列进行脱敏？"
+        "create": "创建自定义语义类型…",
+        "create-description": "准备一个新的语义类型，用于标记敏感列。",
+        "create-placeholder": "描述此类型识别的数据",
+        "question": "此规则应匹配哪种语义类型？"
       },
       "unmask-method": {
         "exemption": "脱敏豁免",
@@ -295,13 +331,12 @@
       "open": "打开规则草稿",
       "opened": "已打开规则草稿",
       "queue": {
-        "created": "已创建",
         "editing": "编辑中",
         "needs-recheck": "脱敏规则或语义类型已更改。请重新检查草稿后再继续。",
         "pending": "待处理",
         "recheck": "重新检查草稿",
         "review": "审核",
-        "title": "规则草稿"
+        "title": "待审核草稿 ({{count}})"
       },
       "review-many": "审核 {{count}} 条规则草稿",
       "scope": "数据库范围",
@@ -314,7 +349,6 @@
     "other-chats": "其他对话",
     "pending-choose-hint": "选择一个选项，然后点击“回复”。",
     "pending-confirm-hint": "请在上方确认或取消",
-    "pending-input-hint": "请在上方提供输入",
     "permission": {
       "after": "变更后",
       "before": "变更前",
@@ -396,6 +430,7 @@
     "rename-chat": "重命名",
     "rename-chat-placeholder": "输入对话名称",
     "reply": "回复",
+    "reply-placeholder": "输入你的回答",
     "request-failed": "助手未能完成此请求。",
     "request-stopped-by-user": "用户已停止请求",
     "request-stopped-retry-hint": "已发送的操作仍可能完成。重试前请先检查其状态。",
@@ -435,6 +470,29 @@
       "unsaved": "仅填充尚未保存的表单。请检查后再点击创建。"
     },
     "send": "发送",
+    "sql-block": {
+      "actions": "SQL 操作",
+      "autosave": "编辑后，SQL 编辑器可能会自动创建或更新已保存查询。",
+      "copy": "复制 SQL",
+      "executed-sql": "已执行的 SQL",
+      "insert": "插入",
+      "readonly": "此 SQL 编辑器为只读。",
+      "replace-selection": "替换所选内容",
+      "run-again": "再次运行",
+      "run-query": "运行查询",
+      "stale": "原编辑器或对话当前无法执行此操作。",
+      "unavailable": "原 SQL 编辑器不可用。"
+    },
+    "sql-editor-landing-starters": {
+      "databases": "显示此项目中的数据库",
+      "projects": "显示我可访问的项目",
+      "prompts": {
+        "databases": "显示所选项目 {{project}} 中的数据库。使用 DatabaseService.SearchDatabases，过滤条件必须为 project == \"{{project}}\"，pageSize 为 20，不设置 pageToken。仅读取第一页，不要枚举其他项目中的数据库。汇总返回的数据库，并说明是否还有更多结果。如果没有返回结果或无法读取，请说明情况并结束，不要扩大范围或要求提供 SQL。不要执行 SQL，也不要更改任何数据或配置。",
+        "projects": "显示我在此工作区中可访问的项目。使用 ProjectService.SearchProjects，pageSize 为 20，不设置 pageToken。仅读取第一页，汇总返回的项目，并说明是否还有更多结果。不要选择项目、枚举数据库、执行 SQL，也不要更改任何数据或配置。如果没有返回结果或无法读取，请说明情况并结束，不要扩大范围或要求提供 SQL。",
+        "recent-queries": "显示我在所选项目 {{project}} 中的最近查询。使用仅返回调用者本人历史记录的 QueryHistoryService.SearchQueryHistories，parent 必须为 \"{{project}}\"，过滤条件为 type == \"QUERY\"，pageSize 为 20，不设置 pageToken。仅读取第一页，切勿使用 ListQueryHistories、读取其他用户的历史记录或搜索其他项目。汇总返回的历史记录，并说明是否还有更多结果。如果没有返回结果或无法读取，请说明情况并结束，不要扩大范围或要求提供 SQL。切勿重新执行 SQL，也不要更改任何数据或配置。"
+      },
+      "recent-queries": "显示我在此项目中的最近查询"
+    },
     "sql-fix": {
       "applied": "SQL 已应用到草稿",
       "apply": "应用到草稿",
@@ -442,20 +500,42 @@
       "busy": "请等待本次诊断完成后再应用建议。",
       "checked-sql": "已检查的 SQL",
       "loading": "正在加载原 SQL 编辑器...",
+      "open-failed": "无法打开原变更，未更改任何 SQL。",
+      "open-original": "打开原变更",
       "original-unavailable": "当前标签页中的原 SQL 已不可用，请从问题处重新发起诊断。",
       "permission-denied": "您没有编辑此 SQL 的权限。",
       "proposed-sql": "建议的 SQL",
+      "read-only-suggestion": "只读建议",
       "readonly": "此 SQL 为只读。",
       "review": "审阅 SQL 修复",
       "review-current": "查看当前 SQL",
-      "stale": "准备此修复后 SQL 已发生更改，请先查看当前 SQL 再生成新的修复。",
+      "stale": "此修复与当前 SQL 变更不再匹配，请先查看当前 SQL 再生成新的修复。",
+      "stale-reasons": {
+        "context-mismatch": "无法应用：此修复属于其他计划或编辑器上下文。",
+        "revision-mismatch": "无法应用：此修复基于不同的 SQL 版本。",
+        "spec-mismatch": "无法应用：用于生成此修复的 SQL 变更与当前编辑器不再匹配。",
+        "sql-mismatch": "无法应用：当前 SQL 与生成此修复时使用的 SQL 不同。",
+        "targets-mismatch": "无法应用：此修复的目标数据库与当前变更不匹配。"
+      },
       "unavailable": "原 SQL 编辑器不可用，请返回原变更以应用此建议。",
       "unsaved-checks": "未保存 SQL 的检查",
-      "unsaved-only": "仅应用到未保存的草稿"
+      "unsaved-only": "仅应用到未保存的草稿",
+      "view-suggestion": "查看建议"
+    },
+    "sql-review": {
+      "applied": "已应用到编辑器",
+      "apply": "应用到编辑器",
+      "autosave": "应用后会更新编辑器，并可能通过常规的自动保存功能保存查询。此操作不会运行查询。",
+      "not-run": "未运行查询。",
+      "review-correction": "审阅 SQL 修复",
+      "review-proposal": "{{action}} ({{proposal}})",
+      "review-rewrite": "查看改写建议",
+      "sql-proposal": "SQL {{number}}"
     },
     "stop": "停止",
     "storage": {
       "free-and-retry": "释放空间并重试",
+      "free-description": "这可能移除此浏览器中其他已保存的对话及其草稿、消息和恢复详情，包括其他账号和工作空间的内容。当前对话会保留，但查询结果预览可能被清除。正在使用的对话和受保护的不可读 API 恢复证据会保留。",
       "free-failed": "无法释放足够的空间。请关闭其他 Agent 标签页或结束正在进行的运行，然后重试。",
       "free-title": "删除其他已保存的 Agent 聊天？",
       "full": "Agent 历史记录存储空间已满。",
@@ -675,12 +755,6 @@
     "license-expires": "您的{{plan}}证书将在 {{days}} 天后（{{expireAt}}）过期",
     "trial-expires": "您的{{plan}}试用将在 {{days}} 天后（{{expireAt}}）过期"
   },
-  "bbkit": {
-    "confirm-button": {
-      "cannot-undo": "此操作无法撤销。",
-      "sure-to-delete": "确定要删除吗？"
-    }
-  },
   "cel": {
     "agent-help": {
       "applied-raw": "已作为 Raw CEL 应用",
@@ -693,6 +767,8 @@
       "mode-raw": "Raw CEL",
       "mode-selector": "选择器",
       "no-attributes": "无",
+      "retry-raw": "重试 Raw CEL",
+      "retry-selector": "重试选择器",
       "selector-instructions": "优先生成可由选择器编辑的 CEL。支持的字段、值类型和操作模板（示例字面量仅为占位符）：{{capabilities}}。使用 &&、|| 和括号组合条件。选择器输出不能转换字段（如 lowerAscii()）、比较两个字段、调用任意函数，或返回独立常量和原始 CEL。只有支持 matches() 时，才使用等价的正则表达式实现不区分大小写的匹配。如果无法表达用户要求，请解释限制并询问如何继续，不要改变其含义。仅在允许时建议使用原始 CEL：{{allowRaw}}。",
       "starter": "请帮我为此编辑器编写 CEL 条件。先逐个提问以明确条件。模式：{{mode}}。可用属性：{{attributes}}。只能使用这些属性，不要检查数据或运行查询。准备好后，请解释条件并提供且仅提供一个 `cel` 代码块。不要声称已应用或保存；我会在应用前审核。",
       "unsaved": "应用会替换此未保存编辑器中的当前表达式，但不会保存规则。"
@@ -731,6 +807,7 @@
   "common": {
     "Default": "默认",
     "access-denied": "拒绝访问",
+    "action-outcome-unknown": "操作可能已完成。请刷新此页面后再重试。",
     "action-required": "需要操作",
     "actions": "操作",
     "activated": "已激活",
@@ -755,14 +832,12 @@
     "bypassed": "已绕过",
     "cancel": "取消",
     "canceled": "已取消",
-    "cannot-undo-this-action": "这个操作无法撤销",
     "catalog": "Catalog",
     "changelog": "变更历史",
     "classification-level": "分类等级",
     "clear": "清除",
     "clear-filters": "清除过滤",
     "close": "关闭",
-    "close-mobile-sidebar": "关闭移动端侧边栏",
     "closed": "已关闭",
     "collapse": "收起",
     "column": "列",
@@ -770,14 +845,30 @@
     "configure": "配置",
     "configure-now": "现在配置",
     "confirm": "确认",
-    "confirm-archive": "确定归档资源？",
-    "confirm-delete": "确定删除资源？",
     "confirm-to-revert": "确定撤销编辑？",
     "continue-anyway": "仍要继续",
     "copied": "已拷贝",
     "copy": "拷贝",
     "copy-all": "复制全部",
+    "copy-code": "复制代码",
+    "copy-document": "复制文档",
+    "copy-email": "复制电子邮箱",
     "copy-failed": "复制失败",
+    "copy-file-contents": "复制文件内容",
+    "copy-file-path": "复制文件路径",
+    "copy-format": "选择复制格式",
+    "copy-link": "复制链接",
+    "copy-message": "复制消息",
+    "copy-password": "复制密码",
+    "copy-resource-id": "复制资源 ID",
+    "copy-resource-name": "复制资源名称",
+    "copy-row": "将行复制为 JSON",
+    "copy-schema": "复制 Schema",
+    "copy-secret": "复制密钥",
+    "copy-sql": "复制 SQL",
+    "copy-token": "复制令牌",
+    "copy-value": "复制值",
+    "copy-workspace-id": "复制工作区 ID",
     "create": "创建",
     "created": "已创建",
     "created-at": "创建于",
@@ -875,6 +966,7 @@
     "members": "成员",
     "members_one": "成员",
     "members_other": "成员",
+    "merge": "合并",
     "minutes": "分钟",
     "missing-permission": "缺少必需的权限",
     "missing-required-permission": "缺少必需的权限 {{permissions}}",
@@ -884,6 +976,7 @@
     "n-more": "+{{n}} 更多",
     "n-selected": "已选择 {{n}} 项",
     "name": "名称",
+    "navigation": "导航",
     "next": "下一步",
     "no": "否",
     "no-data": "无数据",
@@ -928,6 +1021,7 @@
     "resources": "资源",
     "restore": "恢复",
     "restored": "已恢复",
+    "retry": "重试",
     "revert": "恢复",
     "revoke": "撤销",
     "revoked": "已撤销",
@@ -1040,6 +1134,17 @@
     "resend-in": "{{seconds}} 秒后可重新发送"
   },
   "custom-approval": {
+    "agent-draft": {
+      "changed": "审批配置已更改。保存前请检查当前规则并准备新草稿。",
+      "draft-with-agent": "让 Agent 起草",
+      "help-prompt": "请帮我设置{{source}}的审批。先说明它控制什么，再一步步引导我。",
+      "help-unavailable": "此草稿暂时无法使用 Agent 协助。请在对话就绪后重试。",
+      "refine-prompt": "请帮我完善当前未保存的{{source}}审批规则。参考当前表单和我们的对话，只询问仍不明确的内容。",
+      "refine-with-agent": "让 Agent 完善",
+      "save-failed": "无法保存此审批规则。请检查草稿后重试。",
+      "saving": "正在保存...",
+      "uncertain": "无法确认保存结果。再次保存前请刷新审批设置并检查新草稿。"
+    },
     "approval-flow": {
       "fallback-rules": "兜底规则",
       "fallback-rules-hint": "兜底规则仅在没有来源特定规则匹配时，才会按从上到下的顺序评估。",
@@ -1067,6 +1172,7 @@
         "presets-title": "预设模板"
       }
     },
+    "delete-rule-title": "删除审批规则“{{name}}”？",
     "issue-review": {
       "and-n-other-users": "{{names}} 和另外 {{count}} 位用户",
       "approved-by": "已批准",
@@ -1083,6 +1189,11 @@
       "rejected-issue": "拒绝了工单",
       "retry-approval-finding": "重试",
       "self-approval-not-allowed": "此项目不允许工单创建者审批。您无法以创建者身份批准。"
+    },
+    "reviewers": {
+      "ask-agent": "谁可以审批？",
+      "help-prompt": "请告诉我这些审批流中谁可以审批，并一步步引导我。",
+      "help-unavailable": "无法开始查询审批人，请重试。"
     },
     "risk": {
       "description": "风险评估会自动评估数据库变更，并根据操作类型分配风险等级。",
@@ -1106,7 +1217,6 @@
           "request-role": "申请角色"
         },
         "risk-level": {
-          "default": "默认",
           "high": "高",
           "low": "低",
           "moderate": "中"
@@ -1245,6 +1355,8 @@
       "available-files-description": "选择要作为新版本导入的文件",
       "content-preview": "内容预览",
       "delete-confirm-dialog": "这将删除这些已应用的修改，但不会影响数据库 Schema。此操作无法撤消。",
+      "delete-description": "从 Bytebase 删除 {{count}} 条修订记录。这不会更改数据库。",
+      "delete-status-unverified": "无法验证删除结果。再次删除前，请先验证变更历史的状态。",
       "drag-drop-or-click": "将文件拖放到此处，或单击选择",
       "filename": "文件名",
       "files-already-imported": "已导入",
@@ -1270,7 +1382,8 @@
       "upload-files": "上传文件",
       "upload-files-description": "从本地上传 SQL 文件以创建数据库版本记录",
       "uploaded-files": "已上传的文件",
-      "version-already-exists": "此版本已存在于数据库中"
+      "version-already-exists": "此版本已存在于数据库中",
+      "versioned-delete-description": "删除 {{count}} 条迁移记录？删除版本化修订可能导致已执行的 SQL 再次执行。"
     },
     "row-count-est": "估算行数",
     "row-count-estimate": "估计行数",
@@ -1310,9 +1423,10 @@
     "sync-status": "同步状态",
     "sync-status-failed": "同步失败",
     "transfer-project": "转移项目",
+    "transfer-source-changed": "数据库归属已更改。请关闭此确认界面并重新选择数据库。",
     "unassign": "取消分配",
-    "unassign-alert-description": "选定的数据库将从项目中移除",
     "unassign-alert-title": "取消分配数据库",
+    "unassign-review-description": "将 {{count}} 个数据库移动到 {{project}}。原项目的策略将不再约束这些数据库，目标项目的策略将生效。这不会删除数据库。",
     "unique": "唯一",
     "visible": "可见"
   },
@@ -1320,6 +1434,7 @@
     "condition": {
       "self": "条件"
     },
+    "delete-description": "这会删除数据库选择器，而不会删除匹配的数据库。",
     "delete-group": "删除数据库分组 {{name}}",
     "load-database-failed": "加载数据库失败",
     "matched-databases": "匹配的数据库",
@@ -1457,17 +1572,13 @@
   "gitops": {
     "back-to-releases": "返回发布包",
     "setup": {
-      "continue": "继续",
       "databases": {
         "create-group": "创建数据库组",
         "databases-hint": "这些数据库会写入工作流文件。之后如需添加，请编辑这些文件。",
-        "databases-label": "数据库",
         "databases-placeholder": "选择数据库",
         "databases-tab": "数据库",
         "deploy-order-hint": "变更按此顺序逐个环境部署。",
-        "description": "工作流针对这些数据库审核并部署每个迁移文件。",
         "group-hint": "之后加入此组的数据库也会被部署，无需修改工作流文件。",
-        "group-label": "数据库组",
         "group-matches-none": "此组尚未匹配任何数据库，因此没有可部署的内容。",
         "group-placeholder": "选择数据库组",
         "group-tab": "数据库组",
@@ -1475,8 +1586,6 @@
         "no-group-title": "此项目没有数据库组",
         "none-pickable-description": "此项目中的所有数据库都没有环境，因此都不在部署顺序中。为数据库分配环境后即可选择。",
         "none-pickable-title": "没有可选择的数据库",
-        "question": "GitOps 应部署到哪些数据库？",
-        "recommended": "推荐",
         "view-databases": "查看数据库",
         "view-group": "查看组"
       },
@@ -1490,41 +1599,76 @@
         "unassigned-description_one": "它没有环境，部署会跳过它且不报错。为它指定环境即可纳入部署。",
         "unassigned-description_other": "它们没有环境，部署会跳过它们且不报错。为它们指定环境即可纳入部署。",
         "unassigned-title_one": "{{count}} 个数据库不会被部署",
-        "unassigned-title_other": "{{count}} 个数据库不会被部署"
+        "unassigned-title_other": "{{count}} 个数据库不会被部署",
+        "unsupported-description_one": "基于状态的工作流支持 PostgreSQL 和 MySQL。部署会在这个数据库上失败。请将它从“部署到”中移除，或改用基于迁移的工作流。",
+        "unsupported-description_other": "基于状态的工作流支持 PostgreSQL 和 MySQL。部署会在这些数据库上失败。请将它们从“部署到”中移除，或改用基于迁移的工作流。",
+        "unsupported-title_one": "{{count}} 个数据库不支持基于状态的工作流",
+        "unsupported-title_other": "{{count}} 个数据库不支持基于状态的工作流"
+      },
+      "deploy-to": {
+        "label": "部署到"
+      },
+      "export-schema": {
+        "description": "导出的 schema 文件以 CREATE 语句保存此数据库的完整 schema 定义。首次部署会使“部署到”中的每个数据库与之一致。",
+        "label": "导出 schema 的数据库",
+        "none-supported": "“部署到”中没有支持基于状态工作流的数据库",
+        "placeholder": "选择数据库"
       },
       "external-url-description": "你的工作流通过此地址访问 Bytebase。你现在就可以完成这些步骤。工作区管理员设置该地址后，工作流文件即完整。",
       "files": {
+        "choice-needs-environment": "需要至少一个有环境的数据库",
+        "choice-needs-role": "需要 GitOps 角色",
         "copy-off": "设置外部 URL 之前无法复制",
+        "copy-path": "复制文件路径",
         "description": "这些文件已包含你的数据库和工作负载身份。请原样复制。",
+        "description-pending": "设置会根据上面的选择为你的仓库生成工作流文件：一个作业审核对迁移文件夹的每次变更，另一个在合并后部署。Bytebase 不保存任何内容，全部设置都在这些文件中。",
+        "description-pending-state": "设置会根据上面的选择为你的仓库生成工作流文件和 schema 文件：工作流审核对 schema 文件的每次变更，并在合并后部署。Bytebase 不保存任何内容，全部设置都在这些文件中。",
+        "description-state": "工作流文件已包含你的数据库和工作负载身份。schema 文件从你在下方选择的数据库导出。请原样添加两者。",
         "developers-github": "开发者：在拉取请求中添加一个文件，例如 <code>{{file}}</code>。文件名以版本号开头。没有版本号的文件会被工作流跳过。",
         "developers-gitlab": "开发者：在合并请求中添加一个文件，例如 <code>{{file}}</code>。文件名以版本号开头。没有版本号的文件会被工作流跳过。",
+        "developers-state-github": "开发者：在拉取请求中编辑 schema 文件。修改、添加或删除 CREATE 语句，Bytebase 会为每个数据库生成迁移 DDL。",
+        "developers-state-gitlab": "开发者：在合并请求中编辑 schema 文件。修改、添加或删除 CREATE 语句，Bytebase 会为每个数据库生成迁移 DDL。",
         "folder-hint": "工作流审核并部署此文件夹中的 SQL 文件。",
         "folder-invalid": "请输入相对于仓库根目录的文件夹路径，例如 migrations 或 db/migrations。",
         "folder-label": "迁移文件夹",
+        "gitlab-include-note": "如果仓库中已有 <code>.gitlab-ci.yml</code>，请将以下几行添加到其中。",
         "heading": "将文件添加到你的仓库",
+        "locked-request-step": "说明文件合并后会发生什么。",
+        "locked-schema-step": "显示导出的 schema，并提供下载。",
+        "locked-workflow-step": "显示根据你的选择填好的文件。",
         "next-github": "文件进入默认分支后，下一个修改迁移文件夹的拉取请求会收到 Bytebase 审核评论。合并后即部署。",
         "next-gitlab": "文件进入默认分支后，下一个修改迁移文件夹的合并请求会收到 Bytebase 审核评论。合并后即部署。",
-        "next-title": "接下来会发生什么",
+        "next-state-github": "文件进入默认分支后，下一个修改 schema 文件的拉取请求会收到 Bytebase 审核评论，其中包含每个数据库的迁移 DDL。合并后即部署。",
+        "next-state-gitlab": "文件进入默认分支后，下一个修改 schema 文件的合并请求会收到 Bytebase 审核评论，其中包含每个数据库的迁移 DDL。合并后即部署。",
         "repository": "仓库",
+        "request-step-description-github": "提交这些文件，并向默认分支创建拉取请求。",
+        "request-step-description-gitlab": "提交这些文件，并向默认分支创建合并请求。",
+        "request-step-title": "创建拉取请求或合并请求",
+        "request-step-title-github": "创建拉取请求",
+        "request-step-title-gitlab": "创建合并请求",
+        "schema-folder-hint": "工作流审核并部署此文件夹中的 schema 文件。",
+        "schema-folder-invalid": "请输入相对于仓库根目录的文件夹路径，例如 schema 或 db/schema。",
+        "schema-folder-label": "Schema 文件夹",
+        "schema-step-description": "在第一次 schema 变更之前，该文件夹必须包含完整的 schema。在此导出并解压到 <code>{{folder}}</code>；如果你的仓库已有这些文件，可跳过此步骤。",
+        "schema-step-title": "添加 schema 文件",
         "show-all": "显示全部 {{lines}} 行",
-        "url-missing": "文件中 Bytebase 地址的位置显示为 <code>{{placeholder}}</code>。设置外部 URL 之前无法复制，因为没有地址的工作流无法访问 Bytebase。"
+        "url-missing": "文件中 Bytebase 地址的位置显示为 <code>{{placeholder}}</code>。设置外部 URL 之前无法复制，因为没有地址的工作流无法访问 Bytebase。",
+        "waiting-for": "等待选择",
+        "workflow-step-description": "按显示的路径创建每个文件。",
+        "workflow-step-title": "添加工作流文件"
       },
       "identity": {
         "create": "创建工作负载身份",
         "description": "你的工作流以此身份登录 Bytebase，因此仓库中不存储任何密钥。",
         "every-repository": "{{owner}} 的所有仓库",
-        "git-provider": "Git 提供商",
-        "label": "工作负载身份",
+        "field-label": "登录身份",
         "no-role-description": "其工作流可以登录，但 Bytebase 会拒绝审核和部署。请在成员页面为其授予 GitOps Service Agent 角色。",
         "no-role-title": "此身份没有允许 GitOps 的角色",
         "none": "此项目还没有工作负载身份。",
         "open-members": "打开成员",
         "other-provider": "其他 OIDC。设置中没有适用于它的工作流文件。",
         "placeholder": "选择工作负载身份",
-        "question": "你的工作流以哪个工作负载身份登录？",
-        "read-from": "从此身份读取",
-        "repositories": "可登录的仓库",
-        "role": "在此项目中的角色"
+        "role-line": "在此项目中的角色：{{roles}}"
       },
       "no-database": {
         "description": "GitOps 部署到此项目的数据库。请先向此项目添加或转移一个数据库。",
@@ -1534,20 +1678,43 @@
         "description": "你的工作流以此项目的工作负载身份登录 Bytebase。请让项目所有者创建一个。",
         "title": "此项目没有工作负载身份"
       },
-      "outcome": "每个修改迁移文件夹的拉取请求都会获得 Bytebase 审核。合并后即部署。",
-      "scope": "设置会为 GitHub Actions 和 GitLab CI 生成工作流文件。其他 CI/CD 平台请参阅 <docs>GitOps 文档</docs>。",
-      "steps": {
-        "databases": "数据库",
-        "workflow-files": "工作流文件",
-        "workload-identity": "工作负载身份"
+      "outcome": "每个修改 SQL 文件的拉取请求都会获得 Bytebase 审核。合并后即部署。",
+      "schema-files": {
+        "empty": "此数据库没有任何 schema 对象，因此没有可导出的内容。请选择包含 schema 的数据库。",
+        "exporting": "正在导出 {{database}} 的 schema",
+        "failed": "无法导出 schema",
+        "filter": "筛选文件",
+        "filter-count_one": "{{shown}} / {{count}} 个文件",
+        "filter-count_other": "{{shown}} / {{count}} 个文件",
+        "more-matches_one": "还有 {{count}} 个文件匹配。请输入更多内容以缩小范围。",
+        "more-matches_other": "还有 {{count}} 个文件匹配。请输入更多内容以缩小范围。",
+        "no-match": "没有与“{{query}}”匹配的文件。",
+        "show-all": "显示全部 {{count}} 个文件",
+        "summary_one": "来自 {{database}} 的 {{count}} 个文件",
+        "summary_other": "来自 {{database}} 的 {{count}} 个文件"
       },
-      "title": "GitOps"
+      "scope": "设置会为 GitHub Actions 和 GitLab CI 生成工作流文件。其他 CI/CD 平台请参阅 <docs>GitOps 文档</docs>。",
+      "title": "GitOps",
+      "workflow-type": {
+        "label": "工作流类型",
+        "limits-engines": "<b>推荐 PostgreSQL。</b>也支持 MySQL 8.0 及以上版本。",
+        "limits-link": "在文档中查看全部限制",
+        "limits-schema-only": "<b>仅限 schema 变更。</b>数据变更（INSERT、UPDATE、DELETE）请使用基于迁移的工作流。",
+        "limits-statements": "<b>支持的语句有限。</b>在 PostgreSQL 上，仅支持 CREATE TABLE、CREATE INDEX、CREATE VIEW、CREATE SEQUENCE、CREATE FUNCTION 以及用于 OWNED BY 的 ALTER SEQUENCE。",
+        "limits-title": "选择基于状态的工作流之前",
+        "migration-description": "你编写增量迁移文件，按版本号顺序执行。",
+        "migration-title": "基于迁移",
+        "state-description": "你维护完整的 schema 定义。Bytebase 生成迁移 DDL，使每个数据库达到该状态。",
+        "state-title": "基于状态（SDL）"
+      }
     }
   },
   "identity-provider": {
     "attributes-description": "以下是匹配到的目录条目返回的属性。请在用户信息字段映射中使用这些属性名。",
     "claims-description": "身份提供商返回了以下 claims。此信息可帮助您配置用户信息映射。",
-    "delete-warning": "您确定要删除此身份提供者吗？通过此 SSO 注册的用户将无法再使用该身份提供者登录。如果您在工作区设置中禁用了密码登录，这些用户可能会被完全锁定。",
+    "delete-description": "用户将无法再通过此提供商登录。其他已配置的登录方式不受影响。",
+    "delete-last-signin-path": "删除此提供商前，请先启用其他登录方式。",
+    "delete-title": "删除身份提供商“{{name}}”？",
     "identity-provider-create-failed": "无法创建身份提供商",
     "identity-provider-created": "身份提供商创建成功",
     "identity-provider-delete-failed": "无法删除身份提供商",
@@ -1583,6 +1750,7 @@
       }
     },
     "archive-instance-instance-name": "归档实例'{{0}}'?",
+    "archive-preserves-databases": "不会物理删除数据库。",
     "archived-instances-will-not-be-displayed": "不再会显示已归档实例。",
     "ask-agent": "需要帮助？询问 Agent",
     "ask-agent-about-error": "向 Agent 咨询此错误",
@@ -1784,7 +1952,7 @@
     "filter-instance-name": "过滤实例名称",
     "find-gcp-project-id": "查看 GCP 项目 ID 的方法见",
     "find-gcp-project-id-and-instance-id": "查看 GCP 项目 ID 与实例 ID 的方法见",
-    "force-archive-description": "强制归档。所有数据库均将被取消分配。",
+    "force-archive-review": "将已分配的数据库移至未分配",
     "gcp-endpoint-tip": "可选。覆盖默认的 Google API 端点，例如 Private Service Connect 端点 {{example}}。",
     "gcp-endpoint-toggle": "设置自定义 API 端点",
     "grants": "权限",
@@ -1898,9 +2066,6 @@
           "interval-title_one": "为 {{count}} 行设置同步间隔",
           "interval-title_other": "为 {{count}} 行设置同步间隔",
           "remove": "从导入中移除",
-          "remove-body": "仍可在“选择分支”步骤中重新选择。",
-          "remove-title_one": "从导入中移除 {{count}} 行？",
-          "remove-title_other": "从导入中移除 {{count}} 行？",
           "set-environment": "设置环境",
           "set-interval": "设置同步间隔",
           "use-shared": "使用共享设置",
@@ -2358,7 +2523,6 @@
     "project-bound-description": "此实例已绑定到该项目。其所有数据库都会自动转移到该项目，且无法转移或取消分配。",
     "project-bound-title": "项目绑定实例",
     "project-id": "项目 ID",
-    "restore-instance-instance-name-to-normal-state": "恢复实例'{{0}}'到正常状态?",
     "role-arn": "角色 ARN",
     "role-arn-description": "用于跨账户访问的 IAM 角色。同账户访问请留空。",
     "role-arn-placeholder": "arn:aws:iam::123456789012:role/CrossAccountRole",
@@ -2715,12 +2879,21 @@
     },
     "quick-link": {
       "manage": "管理快捷访问",
+      "move-down": "下移 {{name}}",
+      "move-up": "上移 {{name}}",
       "visit-issues": "访问工单",
       "visit-prjects": "访问项目",
       "yours": "你的快捷链接"
     }
   },
   "masking": {
+    "algorithms": {
+      "full-mask": "全遮掩",
+      "hash-md5": "哈希（MD5）",
+      "hash-sha256": "哈希（SHA-256）",
+      "inner-outer-mask": "内外遮掩",
+      "partial-mask": "部分遮掩"
+    },
     "reason": {
       "algorithm": "遮盖方法",
       "classification": "分类级别",
@@ -2840,8 +3013,6 @@
       "rerun-all": "全部重新运行",
       "retry": "重试",
       "reviewing": "审核中…",
-      "run-again-description": "每次运行都会为所审核的每个数据库调用模型，结果可能不同。再次报告的发现会保留原有讨论，不再报告的发现会被标记为已解决。",
-      "run-again-title": "再次运行审核？",
       "running": "运行中",
       "sampled": "审核抽样了 {{count}}/{{total}} 个数据库",
       "save-first": "请先保存或放弃修改，再运行审核。",
@@ -2904,16 +3075,18 @@
       "databases_one": "{{count}} 个数据库",
       "databases_other": "{{count}} 个数据库",
       "labels": "标签",
-      "migration-based_one": "基于迁移 · {{count}} 个文件 · 更新到版本 {{version}}",
-      "migration-based_other": "基于迁移 · {{count}} 个文件 · 更新到版本 {{version}}",
+      "migration-based": "基于迁移",
       "no-approval": "无需审批",
       "progress": "进度",
       "rejected": "已拒绝",
       "release": "发布",
+      "release-files_one": "{{count}} 个文件",
+      "release-files_other": "{{count}} 个文件",
       "review": "审核",
       "source": "来源",
-      "state-based": "基于状态 · {{version}}",
-      "triggered": "触发",
+      "state-based": "基于状态",
+      "triggered-by": "由 {{user}} 触发",
+      "update-to-version": "更新到版本 {{version}}",
       "waiting-for": "等待 {{role}} 审批"
     },
     "draft-update-permission-required": "你可以查看此草稿，但需要 bb.issues.update 才能编辑工单标签或提交审批。",
@@ -3097,6 +3270,7 @@
           "view-in-statement": "在语句中查看"
         },
         "applies-to": "适用于",
+        "comment-actions": "{{name}} 的评论的操作",
         "comment-on-lines": "评论所选行",
         "comment-on-plan": "对计划的评论",
         "comment-title_one": "第 {{range}} 行的评论",
@@ -3164,6 +3338,8 @@
         "new-change": "新变更",
         "tooltip-title": "变更 {{index}}"
       },
+      "delete-description": "这会移除已保存的提案条目，不会执行 SQL 或删除其已保存的 SQL 工作表。",
+      "delete-title": "删除变更 {{name}}？",
       "type": {
         "database-change": "数据库变更"
       }
@@ -3172,7 +3348,8 @@
       "close-confirm": "确认关闭这个计划？",
       "close-review-confirm": "确认关闭这个审批？",
       "reopen-confirm": "确认重新打开这个计划？",
-      "reopen-review-confirm": "确认重新打开这个审批？"
+      "reopen-review-confirm": "确认重新打开这个审批？",
+      "updated-refresh-needed": "状态已更新。请刷新计划和讨论以查看结果。"
     },
     "status-scope": {
       "description": "按计划中任务的当前状态筛选",
@@ -3194,10 +3371,12 @@
     },
     "targets": {
       "no-targets-found": "未找到目标",
+      "no-targets-selected": "未选择目标",
       "non-env-warning": {
         "one": "{{count}} 个数据库因为没有生效环境，将不会进入发布:",
         "other": "{{count}} 个数据库因为没有生效环境，将不会进入发布:"
       },
+      "required": "目标库不能为空",
       "title": "目标库",
       "view-all": "查看全部 ({{count}})"
     },
@@ -3208,32 +3387,15 @@
       "actions": {
         "explain-code": "解释代码",
         "find-problems": "找出问题",
-        "insert-at-caret": "在光标处插入",
-        "new-chat-using-selection": "使用选中内容新建对话"
+        "new-chat-using-selection": "使用选中内容新建对话",
+        "sql-attachment-unavailable": "无法附加 SQL。请检查当前编辑器，并选择不超过 32 KiB 的 SQL。"
       },
       "ai-assistant": "AI 助手",
-      "conversation": {
-        "delete": "删除会话",
-        "history-conversations": "历史对话",
-        "new-conversation": "开启新对话",
-        "no-message": "无消息",
-        "rename": "修改会话名称",
-        "select-or-create": "选择或{{create}}一个会话以开始。",
-        "tips": {
-          "no-more": "没有了",
-          "suggest-prompt": "生成提示词..."
-        },
-        "untitled": "未命名会话",
-        "view-history-conversations": "查看历史对话"
-      },
-      "new-line": "换行",
       "not-configured": {
         "contact-admin-to-configure": "请联系您的组织管理员。",
         "go-to-configure": "前往配置",
         "self": "AI 助手尚未配置。"
-      },
-      "send": "发送",
-      "text-to-sql-placeholder": "在此输入自然语言后，Bytebase 会将其转换成 SQL 语句"
+      }
     }
   },
   "policy": {
@@ -3262,13 +3424,13 @@
         "title_other": "归档 {{count}} 个项目？"
       },
       "delete": {
-        "description": "这将永久删除所选项目，并将所有数据库移动到默认项目。",
+        "archive-first": "请先归档所有选中的项目，再永久删除。",
+        "description": "永久删除所选项目及其历史记录。",
         "error": "无法删除项目",
         "success_one": "成功删除 {{count}} 个项目",
         "success_other": "成功删除 {{count}} 个项目",
         "title_one": "删除 {{count}} 个项目？",
-        "title_other": "删除 {{count}} 个项目？",
-        "warning": "此操作无法撤消。包括工单、配置和历史记录在内的所有项目数据将被永久删除。"
+        "title_other": "删除 {{count}} 个项目？"
       }
     },
     "connect-instance": "连接实例",
@@ -3279,14 +3441,20 @@
       "project-name": "项目名称",
       "success-prompt": "成功创建 {{name}}."
     },
+    "delete-impact": {
+      "connected-databases": "已连接的数据库不会被物理删除，但 Bytebase 示例数据库会被删除。",
+      "project-instances": "项目实例将从 Bytebase 中移除。",
+      "workspace-databases": "工作空间实例上的数据库将移至未分配。"
+    },
     "filter-projects": "过滤项目",
     "home": {
       "active-issues": "你的待处理工单",
+      "active-issues-load-error": "无法加载你的活跃工单，请重试。",
+      "active-issues-partial": "部分活跃工单无法加载，此列表可能不完整。",
       "active-issues-unavailable": "你无法查看此项目的工单。",
       "ai-placeholder": "询问此项目，或输入 @ 选择资源",
       "archived-description": "此项目已归档，处于只读状态。",
       "change-database": "变更数据库",
-      "change-database-description": "在此项目中规划受管控的数据库变更。",
       "connect": "连接实例",
       "connect-description": "将数据库服务器连接到此项目。",
       "create-database": "创建数据库",
@@ -3304,10 +3472,10 @@
       "no-databases": "暂无可访问的数据库。",
       "no-databases-create-description": "在已连接的实例中创建数据库以开始使用。",
       "no-databases-description": "连接实例，将数据库加入此项目。",
-      "no-databases-prerequisite": "连接实例后，数据库才会显示在这里。",
+      "no-databases-prerequisite": "请项目所有者或工作空间管理员连接实例，或将数据库转入此项目。",
+      "no-databases-transfer-connect-description": "将未分配的数据库转入此项目，或连接实例。",
       "no-databases-transfer-description": "将未分配的数据库转入此项目，或创建新数据库。",
       "query-database": "查询数据库",
-      "query-database-description": "在 SQL 编辑器中浏览此项目的数据库。",
       "transfer-databases": "转移数据库",
       "transfer-databases-description": "将未分配的数据库转入此项目。",
       "view-all": "查看全部",
@@ -3378,10 +3546,19 @@
       },
       "revoke-role-from-member": "从 '{{member}}' 撤销 '{{role}}' 角色？"
     },
+    "picker": {
+      "load-error": "无法加载项目。",
+      "no-matches": "没有匹配搜索条件的项目。",
+      "no-projects": "暂无可访问的项目。",
+      "no-recent-projects": "暂无最近访问的项目。",
+      "recent-error": "无法加载最近访问的项目。"
+    },
     "select": "选择项目",
     "settings": {
+      "archive-before-delete": "请先归档此项目，再永久删除。",
       "confirm-archive-project": "归档「{{name}}」将使其变为只读并从活跃项目列表中隐藏。所有工单、数据库和设置将被保留。您可以稍后从已归档项目列表中恢复。",
-      "confirm-delete-project": "删除「{{name}}」将永久移除该项目及所有关联数据，包括工单、配置和历史记录。该项目中的所有数据库将被移至默认项目。此操作无法撤销。",
+      "confirm-delete-project": "永久删除此项目及其历史记录。",
+      "confirm-delete-project-title": "删除“{{name}}”？",
       "export-destination": {
         "description": "此项目的导出文件上传到的位置。",
         "self": "导出目标",
@@ -3505,7 +3682,8 @@
         "view-doc": "{{destination}} 的官方文档"
       },
       "deletion": {
-        "confirm-title": "删除 webhook '{{title}}'?"
+        "confirm-title": "删除 webhook '{{title}}'?",
+        "description": "此端点将不再接收项目通知。"
       },
       "destination": "外部应用",
       "direct-messages": "私信通知",
@@ -3679,6 +3857,7 @@
     },
     "stage": {
       "confirm-create": "确认创建此阶段的任务？",
+      "created-refresh-needed": "阶段已创建。请刷新以加载任务。",
       "self_one": "阶段",
       "self_other": "阶段"
     },
@@ -3726,7 +3905,6 @@
       "type": "类型"
     },
     "columns": "列",
-    "create-foreign-key": "创建外键",
     "database": {
       "collation": "字符排序规则",
       "comment": "注释",
@@ -3735,13 +3913,6 @@
     },
     "default": {
       "placeholder": "输入默认值或留空以不使用默认值"
-    },
-    "edit-foreign-key": "编辑外键",
-    "foreign-key": {
-      "name": "外键名称",
-      "referenced-column": "引用列",
-      "referenced-schema": "引用 Schema",
-      "referenced-table": "引用表"
     },
     "index": {
       "columns": "列",
@@ -3787,9 +3958,6 @@
       "search": "搜索分类"
     }
   },
-  "sensitive-data": {
-    "self": "敏感数据"
-  },
   "setting": {
     "label": {
       "key-placeholder": "标签 key...",
@@ -3812,6 +3980,9 @@
       "provider": "提供方"
     },
     "general": {
+      "im": {
+        "delete-title": "删除 {{name}} 集成？"
+      },
       "workspace": {
         "access-token-duration": {
           "description": "访问令牌在需要刷新前保持有效的时间。较短的有效期可提高安全性。",
@@ -3907,8 +4078,7 @@
           "exit-description": "离开此工作空间并移除您的访问权限。需要重新被邀请才能重新加入。",
           "exit-failed": "退出工作空间失败。",
           "exit-workspace": "退出工作空间",
-          "exited": "您已退出工作空间。",
-          "exiting": "退出中..."
+          "exited": "您已退出工作空间。"
         },
         "data-copy": "启用复制数据",
         "default-landing-page": {
@@ -4056,22 +4226,55 @@
     },
     "mcp": {
       "connect": {
-        "description": "把 Bytebase 添加到你的 AI 客户端就可以开始提问。首次连接时会在浏览器中登录并批准访问。",
-        "desktop-note": "Claude Desktop 从你的 Claude 账户读取远程服务器，而不是配置文件。请在 claude.ai 的 Customize > Connectors 中将此 URL 添加为自定义连接器，随后它会出现在 Claude Desktop 中。",
-        "json-note": "这是 mcpServers 格式。各客户端的配置格式并不相同：例如 VS Code 在自己的 mcp.json 中使用 servers，此时请改用 VS Code 标签页。",
-        "title": "连接客户端"
+        "copy-off": "设置外部 URL 之前无法复制。",
+        "copy-prompt": "复制提示词",
+        "copy-setup": "复制 {{tool}} 的配置",
+        "desktop": {
+          "add": "把下面的内容粘贴到第一个 <code>{{brace}}</code> 之后，然后保存文件。",
+          "example": "查看示例",
+          "open-file": "在该文件夹中，用文本编辑器打开 <code>{{file}}</code>。",
+          "open-folder": "在 Claude Desktop 中，点击左下角你的名字，然后选择 <ui>{{path}}</ui>。在 <ui>{{section}}</ui> 下点击 <ui>{{button}}</ui>。此时会打开一个文件夹。",
+          "other-file": "如果文件为空、只有 <code>{{empty}}</code> 或已有 <code>{{key}}</code>，请参照示例，跳过第 4 步。",
+          "quit": "完全退出 Claude Desktop。只关闭窗口，它仍会继续运行。",
+          "requirement": "需要 Node.js 20 或更高版本。"
+        },
+        "other": {
+          "note": "不同工具的格式可能不同。",
+          "tab": "其他",
+          "title": "添加到 AI 工具的 MCP 配置"
+        },
+        "prompt-title": "向 AI 工具提问",
+        "setup-guide": "设置指南",
+        "sign-in": {
+          "claude-code": "在 Claude Code 中运行 /mcp，选择 bytebase，然后选择 Authenticate。在打开的浏览器窗口中登录 Bytebase，然后点击“{{allow}}”。",
+          "claude-desktop": "重新打开 Claude Desktop。在打开的浏览器窗口中登录 Bytebase，然后点击“{{allow}}”。",
+          "codex": "该命令会打开浏览器窗口。登录 Bytebase，然后点击“{{allow}}”。如果没有打开窗口，请运行 codex mcp login bytebase。",
+          "copilot-cli": "启动 Copilot CLI。在打开的浏览器窗口中登录 Bytebase，然后点击“{{allow}}”。如果没有打开窗口，请在 Copilot CLI 中运行 /mcp auth bytebase。",
+          "default": "AI 工具首次使用 Bytebase 时会打开浏览器窗口。登录 Bytebase，然后点击“{{allow}}”。",
+          "gemini-cli": "在 Gemini CLI 中运行 /mcp auth bytebase。在打开的浏览器窗口中登录 Bytebase，然后点击“{{allow}}”。"
+        },
+        "step": {
+          "add": "把 Bytebase 添加到你的 AI 工具",
+          "prompt": "试一个提示词",
+          "sign-in": "登录"
+        },
+        "terminal": "在终端中运行",
+        "title": "连接你的 AI 工具",
+        "vscode": {
+          "guide": "VS Code 设置指南",
+          "install": "在 VS Code 中安装",
+          "off": "设置外部 URL 之前无法安装。"
+        }
       },
-      "description": "使用模型上下文协议将 AI 助手连接到 Bytebase。",
+      "description": "使用模型上下文协议将 AI 工具连接到 Bytebase。",
       "first-prompt": {
-        "description": "连接后，尝试向 AI 助手提问：",
-        "example": "列出我的 Bytebase 实例中的所有项目",
-        "title": "你的第一个提示词"
+        "example": "列出我的 Bytebase 实例中的所有项目"
       },
       "ladder": {
         "disabled": "不允许任何操作；MCP 会话无法连接。",
         "docs-link": "各项能力包含哪些操作",
         "floor": {
-          "text": "提高此策略、创建服务账号密钥、更改用户的密码、邮箱或多因素认证、显示已存储的机密信息、开启 Admin 模式会话、查看他人的查询历史"
+          "text": "更改 MCP 访问策略、创建服务账号密钥、更改用户的密码、邮箱或多因素认证、显示已存储的机密信息、开启 Admin 模式会话、读取或导出审计日志、查看其他用户的查询历史"
         },
         "heading": "此策略允许",
         "heading-refused": "此策略不允许",
@@ -4080,43 +4283,49 @@
           "refused": "不允许"
         },
         "row": {
-          "add-instances": {
-            "title": "向项目添加实例并创建 CI 身份"
-          },
           "approve": {
-            "title": "批准或拒绝工单，并管理数据库变更的审批规则"
+            "title": "批准或拒绝工单"
           },
-          "manage": {
-            "title": "同步实例和数据库，并管理已保存的查询"
+          "data-access": {
+            "title": "管理数据访问：访问授权和脱敏豁免"
           },
-          "masking": {
-            "title": "设置脱敏规则，并授予或撤销脱敏豁免"
+          "export": {
+            "title": "导出查询结果"
+          },
+          "instances": {
+            "title": "添加并同步实例和数据库"
+          },
+          "policies": {
+            "title": "更改策略：审批规则、脱敏规则和访问授权设置"
           },
           "propose": {
             "title": "提议并部署数据库变更"
           },
-          "read-access": {
+          "read-changes": {
+            "title": "读取计划、部署、工单和访问授权"
+          },
+          "read-databases": {
+            "title": "读取数据库模式和数据"
+          },
+          "read-policies": {
             "title": "读取成员、角色和策略"
           },
-          "read-data": {
-            "title": "通过执行查询读取数据"
-          },
-          "read-schemas": {
-            "title": "读取模式和元数据"
-          },
-          "read-workflow": {
-            "title": "读取变更流程"
-          },
-          "request-access": {
-            "title": "申请访问授权并导出查询结果"
+          "read-workspace": {
+            "title": "读取项目、实例和数据库"
           },
           "run-statements": {
             "title": "执行 DML 和 DDL 语句"
+          },
+          "saved-queries": {
+            "title": "管理已保存的查询"
+          },
+          "workload-identities": {
+            "title": "为 GitOps 创建工作负载身份"
           }
         },
         "summary": {
-          "read-only": "读取模式、数据、变更流程、成员、角色和策略；只要请求中含有无法被确认为读取的内容就会被拒绝，也不能导出",
-          "read-write": "读取模式、数据、变更流程、成员、角色和策略；提议、申请和撤销访问、授予脱敏豁免、批准、执行、导出和管理"
+          "read-only": "读取模式、数据、计划、部署、工单、访问授权、项目、实例、数据库、成员、角色和策略；只要请求中含有无法被确认为读取的内容就会被拒绝，也不能导出",
+          "read-write": "读取模式、数据、计划、部署、工单、访问授权、项目、实例、数据库、成员、角色和策略；执行语句、导出、提议并部署变更、批准、管理数据访问和已保存的查询、添加实例、创建工作负载身份和更改策略"
         },
         "tier": {
           "read": "读取",
@@ -4124,8 +4333,8 @@
         }
       },
       "policy": {
-        "audit": "查询、导出、提议的变更和部署会记录在审计日志中。",
-        "bound": "每个 MCP 会话都受连接用户的 Bytebase 权限以及目标数据库引擎支持的操作限制。",
+        "audit": "通过 MCP 执行的所有操作都会记录在审计日志中。",
+        "bound": "每个 MCP 会话都受连接用户的 Bytebase 权限限制。",
         "current": "当前策略：{{mode}}",
         "description": "{{bound}}{{audit}}",
         "edit": "编辑策略",
@@ -4218,6 +4427,7 @@
       },
       "grant-access": "授予访问权限",
       "groups": {
+        "delete-title": "删除群组“{{name}}”？",
         "external-readonly": "外部群组为只读。",
         "form": {
           "description": "描述",
@@ -4241,6 +4451,8 @@
       "revoke-access": "撤销访问权限",
       "revoke-access-alert": "您确定要撤销访问权限吗？",
       "revoke-allusers-alert": "撤销“全部用户”将撤销您工作区中所有其他用户的相关角色。您确定要继续吗？",
+      "revoke-member-title": "撤销 {{name}} 的访问权限？",
+      "revoke-selected-title": "撤销所选成员的访问权限（{{count}}）？",
       "revoked": "已撤销",
       "search-member": "搜索成员",
       "select-account-hint": "您可以搜索用户和组，或输入完整的电子邮件地址来选择服务账号或工作负载身份。",
@@ -4278,9 +4490,8 @@
     },
     "sensitive-data": {
       "algorithms": {
-        "add": "添加算法",
-        "edit": "编辑算法",
         "error": {
+          "outer-margin-required": "前缀长度或后缀长度必须大于 0",
           "salt-required": "请填写盐值",
           "slice-invalid-number": "遮掩范围起始值和结束值必须是数字",
           "slice-overlap": "遮掩范围不能有重叠",
@@ -4303,6 +4514,7 @@
           "suffix-length": "后缀长度",
           "type": "遮掩类型"
         },
+        "legacy": "旧版",
         "md5-mask": {
           "salt": "盐值 (Salt)",
           "salt-label": "盐值 (Salt) 用于通过原始值生成哈希值。",
@@ -4315,12 +4527,18 @@
           "slice-start": "起始位置",
           "substitution": "遮掩字符串"
         },
+        "sha256-mask": {
+          "description": "使用每次查询随机生成的盐值，将原值替换为小写十六进制 SHA-256 摘要。",
+          "self": "哈希（SHA-256）"
+        },
         "table": {
           "masking-type": "算法类型"
         }
       },
-      "apply-masking": "应用脱敏",
+      "apply-masking": "标记为敏感",
+      "catalog-cleanup-pending": "{{target}} 的目录元数据已移除，匹配的脱敏豁免仍待清理。",
       "classification": {
+        "clear-title": "清空数据分类？",
         "empty-classification": "\"classification\" 字段为空",
         "guide-classification": "\"classification\" 以 ID 为键映射各分类。叶子分类必须引用级别编号，父分类省略级别。",
         "guide-hierarchy": "ID 使用短横线分隔的层级结构（例如 \"1\" 为父分类，\"1-1\" 和 \"1-2\" 为其子分类）。",
@@ -4330,43 +4548,61 @@
         "missing-classification": "缺少 \"classification\" 字段",
         "missing-levels": "缺少 \"levels\" 字段"
       },
-      "columns-to-mask": "要脱敏的列",
+      "columns-to-mask": "要标记的列",
       "global-rules": {
+        "algorithm": "脱敏算法",
         "condition": "规则条件",
         "condition-order": "条件序列",
+        "configure-algorithm": "配置算法",
         "create-rule": "创建规则",
+        "default-rules-banner": {
+          "action": "添加默认规则",
+          "description": "当前没有全局脱敏规则匹配 resource.semantic_type。添加 4 条默认规则以脱敏邮箱、手机号、银行卡号以及其他已标记语义类型的列。",
+          "title": "尚未配置默认语义类型脱敏规则"
+        },
         "delete-rule": "删除规则",
         "delete-rule-tip": "删除这条规则？",
-        "description": "使用全局规则批量脱敏，例如所有名为「电子邮件」的列将被脱敏成特定语义类型，并应用对应的脱敏算法。",
+        "description": "定义工作区级全局脱敏规则，根据列名、语义类型或分类分级等规则条件直接对匹配的列应用脱敏算法。",
         "edit-rule": "编辑 {{name}}",
         "edit-rule-tooltip": "编辑规则",
         "error": {
           "invalid-condition": "规则的条件无效",
-          "missing-semantic-type": "需要指定语义类型",
+          "missing-algorithm": "请配置脱敏算法。",
           "save-failed": "无法保存更改。草稿已保留，请重试。"
         },
-        "move-down": "下移规则",
-        "move-up": "上移规则",
+        "legacy-default-partial": "默认部分脱敏",
+        "legacy-migration-notice": "保存此规则后，将迁移为使用所配置的脱敏算法，并清除已弃用的语义类型引用。",
+        "legacy-preserve-notice": "此规则使用旧版语义类型引用。仅修改名称或条件并保存时，将保留当前的脱敏行为，直到您将其替换为脱敏算法。",
+        "legacy-rule-badge": "旧版语义类型规则",
         "name": "规则名称",
+        "no-algorithm": "未选择脱敏算法",
         "re-order": "排序",
+        "replace-algorithm": "替换为算法",
         "rule-count": "规则（{{count}}）",
-        "save-order": "保存顺序",
-        "save-rule": "保存规则",
-        "semantic-type": "语义类型"
+        "save-rule": "保存规则"
       },
       "grant-access": "授予访问权限",
       "mark-sensitive-data": "标记敏感数据",
-      "mark-sensitive-data-description": "选择要在查询结果中隐藏其值的列。",
+      "mark-sensitive-data-description": "选择要标记语义类型的列，以便全局脱敏规则和治理策略进行匹配。",
       "never-expires": "无过期时间",
+      "open-global-masking-rules": "打开全局脱敏规则",
+      "remove-sensitive-column-scope": "移除 {{target}} 的目录分类。这也会完整移除匹配的项目脱敏豁免，包括可能覆盖其他列或数据库的豁免。这不会删除数据库列。",
       "remove-sensitive-column-tips": "不再对此列数据脱敏？",
-      "semantic-type-description": "语义类型对含义相同的列进行分组，以便 Bytebase 应用一致的脱敏方式。",
+      "semantic-type-description": "语义类型对同一类数据进行归类标记，以便全局脱敏规则进行一致匹配。",
       "semantic-types": {
+        "built-in": "内置",
+        "edit-fallback-algorithm": "编辑回退算法",
         "error": {
+          "icon-too-large": "图标文件大小不能超过 2 MiB。",
           "no-changes-to-save": "没有需要保存的更改",
+          "save-failed": "无法保存更改。草稿已保留，请重试。",
           "title-required": "标题为必填项"
         },
-        "label": "具有相同语义类型的列会使用相同的脱敏算法。",
+        "label": "语义类型按数据类别（例如邮箱或手机号）标记列，用于数据分类并在全局脱敏规则中按条件匹配。",
+        "legacy-fallback-algorithm": "旧版回退算法",
+        "managed-by-rules": "由全局脱敏规则管理",
         "masking-effect": "脱敏效果：{{effect}}",
+        "remove-fallback-algorithm": "移除回退算法",
         "select": "选择语义类型",
         "self": "语义类型",
         "table": {
@@ -4377,7 +4613,11 @@
           "semantic-type": "语义类型",
           "title": "标题"
         }
-      }
+      },
+      "unmasked-semantic-type-warning": "该语义类型未内置脱敏算法，且当前没有匹配语义类型的全局脱敏规则。在配置相应的全局脱敏规则前，标记的列将保持未脱敏状态。",
+      "unset-catalog-field-description": "仅清除此目录字段，不会删除数据库对象或脱敏豁免。",
+      "unset-classification-title": "移除 {{target}} 的分类？",
+      "unset-semantic-type-title": "移除 {{target}} 的语义类型？"
     },
     "sharepoint": {
       "caption": "Microsoft Entra 应用",
@@ -4411,7 +4651,6 @@
       "mcp": "MCP",
       "members": "成员",
       "members-and-groups": "成员和群组",
-      "profile": "个人信息",
       "security-and-policy": "安全 & 策略",
       "sso": "SSO",
       "subscription": "订阅",
@@ -4510,15 +4749,15 @@
       "show-shared": "显示共享"
     },
     "hint-tips": {
-      "confirm-multi-delete-content": "选中的已保存查询和文件夹将被永久删除。",
+      "confirm-multi-delete-scope": "删除 {{count}} 个已选且已加载的查询并移除 {{folderCount}} 个文件夹？未选中的查询会保留并移动到根文件夹。",
       "confirm-multi-delete-title": "删除选中的项目？",
-      "confirm-to-delete-sheet-title": "确定要删除此查询吗？",
-      "confirm-to-duplicate-sheet": "确定要复制此查询吗？",
-      "delete-all-sheets": "全部删除",
+      "delete-loaded-sheets": "删除已加载的查询（{{count}}）",
+      "delete-saved-query-title": "删除“{{name}}”？",
+      "delete-status-unverified": "无法验证删除结果。再次删除或移动此文件夹前，请先验证已保存查询的状态。",
       "duplicate-folder-name-content": "是否要将所有子文件夹和已保存查询合并到现有文件夹“{{folder}}”中？",
       "duplicate-folder-name-title": "重复的文件夹名称",
       "move-to-root-folder": "移动到根文件夹",
-      "non-empty-folder-content": "您是想将所有已保存查询移动到根文件夹，还是直接删除它们？",
+      "non-empty-folder-loaded-content": "可以删除 {{count}} 个已加载的查询，或将其移动到根文件夹以保留。此树中尚未加载的查询始终会保留并移动到根文件夹。",
       "non-empty-folder-title": "非空文件夹"
     },
     "mine": "我的",
@@ -4556,7 +4795,14 @@
       "exit": "退出管理员模式",
       "self": "管理员模式"
     },
-    "allow-admin-mode-only": "实例<instance></instance>只能通过管理员模式访问。",
+    "agent": {
+      "analyze-plan": "让 Agent 分析",
+      "context-unavailable": "此执行记录已不可用。请打开当前结果后重试。",
+      "diagnose-error": "让 Agent 诊断",
+      "error-prompt": "请在不运行 SQL 的情况下诊断此查询错误，并提出修正建议。",
+      "evidence-sharing-blocked": "数据库或数据复制策略不可用、受限或仍在检查中，无法发送执行信息。",
+      "plan-prompt": "请在不运行 SQL 的情况下分析此执行计划，并提出安全的改进建议。"
+    },
     "and-more-grant": "… 还有 {{count}} 个授权",
     "and-more-grants": "… 还有 {{count}} 个授权",
     "and-n-more-databases": "及其他 {{n}} 个数据库",
@@ -4603,6 +4849,8 @@
     "data-explorer-filter-placeholder": "输入查询条件，例如 WHERE c.id = \"1\"",
     "data-explorer-mongodb-filter-placeholder": "输入筛选文档，例如 { \"status\": \"active\" }",
     "data-explorer-sql-filter-placeholder": "输入查询条件，例如 WHERE id = 1",
+    "database-discovery-empty": "此项目中没有可用的数据库。",
+    "database-discovery-unavailable": "无法加载此项目的数据库，请重试。",
     "ddl-dml-requires-data-change-plan": "如需在 <environment></environment> 中执行 DDL/DML 语句，请创建变更计划以获得审批。",
     "download-as-file": "下载为 {{file}} 格式",
     "dry-run": "试运行",
@@ -4639,6 +4887,27 @@
     },
     "invalid-database": "数据库 {{database}} 无效",
     "json-view": "JSON 视图",
+    "landing": {
+      "access-grants-error": "无法加载你的访问授权。",
+      "discard-and-open-project": "放弃并打开项目",
+      "find-database": "查找数据库",
+      "history-error": "无法加载最近的查询。",
+      "my-access-grants": "我的访问授权",
+      "no-recent-queries": "此项目暂无查询历史。",
+      "open-project-error": "无法打开项目，请重新选择。",
+      "open-query": "打开查询",
+      "open-query-error": "无法打开此查询，授权或数据库可能已发生变化。",
+      "open-saved-query": "打开已保存的查询",
+      "query-database": "查询数据库",
+      "recent-queries": "最近的查询",
+      "unavailable": "你无权访问此列表。",
+      "unsaved-projectless-description": "未选择项目时创建的查询无法在切换项目后恢复。是否放弃这些查询并打开此项目？",
+      "unsaved-projectless-title": "未保存的查询",
+      "view-all": "查看全部",
+      "view-history": "查看历史",
+      "view-request": "查看申请",
+      "workspace": "工作空间"
+    },
     "last-synced": "上次同步时间：<time></time>",
     "loading-data": "加载数据中...",
     "loading-databases": "加载数据库信息...",
@@ -4850,6 +5119,7 @@
     "request-unmask": "申请取消脱敏",
     "result-detail": {
       "cell": "单元格详情",
+      "copy-row": "复制行",
       "next-match": "下一个匹配项",
       "previous-match": "上一个匹配项",
       "search": "搜索详情"
@@ -4876,6 +5146,8 @@
       "people-with-access": "拥有访问权限",
       "policy-changed": "共享设置已在别处更改，已重新加载最新配置。",
       "private-hint": "仅你和工作区管理员可以打开该已保存的查询。",
+      "remove-description": "这会移除此成员通过该已保存查询的共享策略获得的访问权限。",
+      "remove-title": "移除 {{member}} 的访问权限？",
       "share-title": "“{{title}}”",
       "viewer": "查看者"
     },
@@ -4965,21 +5237,14 @@
     "overuse-warning": "<neededPlan>{{neededPlan}}</neededPlan>在{{currentPlan}}将会受限，请尽快升级以确保正常使用。",
     "plan": {
       "enterprise": {
-        "desc": "额外的安全，合规，权限功能，SLA 支持。",
-        "label": "",
         "title": "企业版"
       },
       "free": {
-        "desc": "团队中心化管理数据库生命周期的核心能力。",
-        "label": "",
         "title": "社区版"
       },
       "team": {
-        "desc": "更多协同和管控能力，进阶的数据库生命周期管理。",
-        "label": "",
         "title": "专业版"
       },
-      "title": "版本",
       "try": "免费试用"
     },
     "plan-compare": "比较不同版本的功能，寻找适合您的方案",
@@ -5438,42 +5703,39 @@
     "goal": {
       "change": {
         "description": "编写一个 Schema 变更或数据修复，由 SQL 审核检查后部署到数据库。",
-        "finish-line": "终点：一个通过 SQL 审核并完成部署的变更",
         "title": "规划、审核并部署数据库变更"
       },
-      "description": "选择您来这里想做的事。设置完成后，我们会优先推荐它。",
+      "description": "选择您来这里的目的。",
       "explore": {
-        "description": "我们会先推荐一条简单的查询，方向可以之后再选。",
+        "description": "之后可以再选择方向。",
         "title": "还不确定，先看看"
       },
       "query": {
         "description": "在编辑器中对数据库执行 SQL，每条语句都会记录在查询历史中。",
-        "finish-line": "终点：一条来自数据库的查询结果",
         "title": "在安全防护下查询数据"
       },
-      "required": "请选择一项以继续",
       "title": "您想先做什么？"
     },
     "optional": "可选",
     "panel": {
       "connected-after-setup": "设置完成后连接",
+      "masked": "已脱敏",
       "own-databases": "其中的数据库",
       "own-instance": "您的实例",
+      "query-recorded": "3 行。已记录到查询历史。",
       "sample-database": "示例数据库",
       "sample-instance": "示例项目实例",
       "workspace": "工作空间"
     },
     "project": {
       "database-title": "{{project}} 的数据库",
-      "description": "Bytebase 需要数据库才能工作。请先为承载它的项目命名，再选择第一个数据库的来源。",
+      "description": "项目把一个团队使用的数据库与其成员和策略组织在一起。",
       "exists": "该项目已存在，可在项目设置中重命名。",
       "name": "项目名称",
-      "name-hint": "项目把一个团队使用的数据库与其成员和策略组织在一起。每次变更和查询都发生在某个项目中。",
-      "name-optional-note": "留空则稍后再创建项目。",
       "name-placeholder": "支付、数据平台、内部工具",
       "name-required": "请输入项目名称",
       "own": {
-        "description": "实例即您的数据库服务器。设置会先完成，之后您在 {{project}} 中连接它。",
+        "description": "实例即您的数据库服务器。之后您在 {{project}} 中连接它。",
         "title": "设置完成后连接我自己的实例"
       },
       "sample": {
@@ -5485,8 +5747,8 @@
         "unavailable": "本服务器不提供示例数据库。",
         "used": "该工作空间已使用过示例数据库。"
       },
-      "skip": "稍后再说",
-      "title": "创建项目并选择其数据库",
+      "skip": "不创建项目，直接完成",
+      "title": "创建您的第一个项目",
       "your-project": "您的项目"
     },
     "steps": {
@@ -5500,12 +5762,12 @@
       "address-own": "这是您自己的地址",
       "address-placeholder": "name@company.com",
       "address-placeholder-more": "再添加一个地址",
-      "description": "完成前的最后一个问题。",
       "failed": {
         "invitees": "无法添加您列出的人员。",
         "names": "无法保存您的姓名和工作空间名称。",
         "project": "无法创建 {{project}}。",
-        "sample": "无法准备示例数据库。"
+        "sample": "无法准备示例数据库。",
+        "workspace-name": "无法保存工作空间名称。"
       },
       "finish": "完成",
       "finish-invite_one": "发送 {{count}} 份邀请并完成",
@@ -5521,7 +5783,6 @@
       "progress-sample": "正在创建 {{project}} 及其示例数据库…",
       "remove-address": "移除 {{email}}",
       "size": "有多少人会使用 Bytebase？",
-      "size-required": "请选择团队规模以完成",
       "sizes": {
         "11-50": "11–50",
         "2-10": "2–10",
@@ -5529,17 +5790,17 @@
         "51-200": "51–200",
         "just-me": "仅我自己"
       },
-      "title": "您的团队",
       "try-again": "重试"
     },
     "workspace": {
       "default-name": "{{name}} 的工作空间",
       "default-name-anonymous": "我的工作空间",
-      "description": "有了工作空间、项目和数据库，Bytebase 即可使用。",
+      "description": "工作空间包含您的项目、数据库和成员。",
       "name-placeholder": "输入您的姓名",
-      "title": "设置您的工作空间",
+      "name-required": "请输入您的姓名",
+      "skip": "跳过设置",
+      "title": "为工作空间命名",
       "workspace-name": "工作空间名称",
-      "workspace-name-hint": "您添加的所有人都会加入该工作空间。",
       "workspace-name-placeholder": "通常是您的公司名称",
       "workspace-name-required": "请输入工作空间名称"
     }

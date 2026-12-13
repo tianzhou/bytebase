@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"connectrpc.com/connect"
+	omnidriver "github.com/bytebase/omni/driver"
 	celast "github.com/google/cel-go/common/ast"
 	celoperators "github.com/google/cel-go/common/operators"
 	"github.com/pkg/errors"
@@ -32,6 +33,7 @@ import (
 	v1pb "github.com/bytebase/bytebase/backend/generated-go/v1"
 	"github.com/bytebase/bytebase/backend/generated-go/v1/v1connect"
 	"github.com/bytebase/bytebase/backend/plugin/db"
+	"github.com/bytebase/bytebase/backend/plugin/db/drivers"
 	"github.com/bytebase/bytebase/backend/runner/schemasync"
 	"github.com/bytebase/bytebase/backend/store"
 )
@@ -769,7 +771,7 @@ func (s *InstanceService) checkDataSource(ctx context.Context, instance *store.I
 		return nil
 	}
 
-	// Validate extra connection parameters for MySQL-compatible engines
+	// Refuse an extra connection parameter the engine's driver would refuse.
 	if err := validateExtraConnectionParameters(instance.Metadata.GetEngine(), dataSource.GetExtraConnectionParameters()); err != nil {
 		return connect.NewError(connect.CodeInvalidArgument, err)
 	}
@@ -1521,7 +1523,7 @@ func applyDataSourceUpdateMask(dataSource *storepb.DataSource, src *v1pb.DataSou
 					`update_mask %q requires authentication_type %q, but the data source resolves to %q`,
 					path, want, effectiveAuthType))
 			}
-			applyIAMCredential(dataSource, path, src)
+			applyIAMCredential(dataSource, effectiveAuthType, src)
 		default:
 			return connect.NewError(connect.CodeInvalidArgument, errors.Errorf(`unsupported update_mask "%s"`, path))
 		}
@@ -1538,12 +1540,12 @@ var credentialPathAuthType = map[string]storepb.DataSource_AuthenticationType{
 	"gcp_credential":   storepb.DataSource_GOOGLE_CLOUD_SQL_IAM,
 }
 
-// applyIAMCredential writes the one credential named by path. A path naming an
-// absent credential clears the extension, which is what a mask that names the
-// field with no value means.
-func applyIAMCredential(dataSource *storepb.DataSource, path string, src *v1pb.DataSource) {
-	switch path {
-	case "azure_credential":
+// applyIAMCredential writes the one credential authType owns. An absent
+// credential clears the extension, which is what a mask that names the field
+// with no value means.
+func applyIAMCredential(dataSource *storepb.DataSource, authType storepb.DataSource_AuthenticationType, src *v1pb.DataSource) {
+	switch authType {
+	case storepb.DataSource_AZURE_IAM:
 		azureCredential := src.GetAzureCredential()
 		if azureCredential == nil {
 			dataSource.IamExtension = nil
@@ -1556,7 +1558,7 @@ func applyIAMCredential(dataSource *storepb.DataSource, path string, src *v1pb.D
 				ClientSecret: azureCredential.ClientSecret,
 			},
 		}
-	case "aws_credential":
+	case storepb.DataSource_AWS_RDS_IAM:
 		awsCredential := src.GetAwsCredential()
 		if awsCredential == nil {
 			dataSource.IamExtension = nil
@@ -1571,7 +1573,7 @@ func applyIAMCredential(dataSource *storepb.DataSource, path string, src *v1pb.D
 				ExternalId:      awsCredential.ExternalId,
 			},
 		}
-	case "gcp_credential":
+	case storepb.DataSource_GOOGLE_CLOUD_SQL_IAM:
 		gcpCredential := src.GetGcpCredential()
 		if gcpCredential == nil {
 			dataSource.IamExtension = nil
@@ -1721,11 +1723,7 @@ func buildInstanceName(instanceID string, projectID *string) string {
 	if projectID != nil {
 		return common.FormatProjectInstance(*projectID, instanceID)
 	}
-	var b strings.Builder
-	b.Grow(len(common.InstanceNamePrefix) + len(instanceID))
-	_, _ = b.WriteString(common.InstanceNamePrefix)
-	_, _ = b.WriteString(instanceID)
-	return b.String()
+	return common.FormatInstance(instanceID)
 }
 
 // buildEnvironmentName builds the environment name with the given environment ID.
@@ -1733,12 +1731,7 @@ func buildEnvironmentName(environmentID *string) *string {
 	if environmentID == nil || *environmentID == "" {
 		return nil
 	}
-	var b strings.Builder
-	b.Grow(len("environments/") + len(*environmentID))
-	_, _ = b.WriteString("environments/")
-	_, _ = b.WriteString(*environmentID)
-	result := b.String()
-	return &result
+	return new(common.FormatEnvironment(*environmentID))
 }
 
 func (s *InstanceService) instanceCountGuard(ctx context.Context) error {
@@ -1756,20 +1749,11 @@ func (s *InstanceService) instanceCountGuard(ctx context.Context) error {
 	return nil
 }
 
-// validateExtraConnectionParameters validates extra connection parameters for security risks.
+// validateExtraConnectionParameters refuses a parameter the engine's driver
+// would fail to connect with, such as a security risk.
 func validateExtraConnectionParameters(engine storepb.Engine, params map[string]string) error {
-	// Validate MySQL-compatible engines
-	switch engine {
-	case storepb.Engine_MYSQL, storepb.Engine_MARIADB, storepb.Engine_OCEANBASE, storepb.Engine_TIDB:
-		for key := range params {
-			normalizedKey := strings.ToLower(strings.TrimSpace(key))
-			if normalizedKey == "allowallfiles" {
-				// Disables file allowlist for LOAD DATA LOCAL INFILE and allows all files (might be insecure)
-				return errors.Errorf("connection parameter %q is not allowed for security reasons. This parameter can allow a malicious database server to read arbitrary files from the client", key)
-			}
-		}
-	default:
-		// No validation needed for other engines
+	if validator, ok := drivers.Capability[omnidriver.ParamsValidator](engine); ok {
+		return validator.ValidateParams(params)
 	}
 	return nil
 }

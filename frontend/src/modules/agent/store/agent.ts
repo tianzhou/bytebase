@@ -31,6 +31,7 @@ import {
   agentApiExecutionEvidence,
   isAgentApiEvidenceForEnvelope,
 } from "../logic/apiExecution";
+import { normalizeApprovalReviewerFlow } from "../logic/approvalPageContext";
 import { parseCallApiResult } from "../logic/callApiResult";
 import {
   createAgentChatProtection,
@@ -42,6 +43,7 @@ import {
   normalizeAgentDiagnosticCapability,
   sameAgentDiagnosticCapability,
 } from "../logic/diagnosticCapability";
+import type { DraftHandoffFailure } from "../logic/draftHandoffError";
 import type {
   AgentExpressionDraftMode,
   AgentExpressionDraftTarget,
@@ -75,6 +77,12 @@ import {
   withAgentStorageBudgetLock,
 } from "../logic/runOwnership";
 import {
+  normalizeAgentChatSnapshot,
+  normalizeAgentSqlActionProvenance,
+  normalizeAgentSqlEditorSnapshot,
+} from "../logic/sqlEditorContext";
+import type { AgentSqlEditorHost } from "../logic/sqlEditorHost";
+import {
   type AgentSqlFixDraft,
   type AgentSqlFixSource,
   extractAgentSqlFixSQL,
@@ -90,6 +98,7 @@ import {
   normalizeRunBudget,
   normalizeRunCheckpoint,
   normalizeRunMaskingPage,
+  normalizeSqlExecutionOrigin,
   projectChatUsage,
   projectRunBudget,
   reserveRunAttempt,
@@ -196,6 +205,7 @@ export const getAgentWindowKey = (workspaceName: string) =>
   getWorkspaceStorageKey(AGENT_WINDOW_KEY, workspaceName) ?? AGENT_WINDOW_KEY;
 
 export interface PersistedAgentState {
+  legacySqlSourceIds?: string[];
   currentChatId: string | null;
   chats: AgentChat[];
   messagesByChatId: Record<string, AgentMessage[]>;
@@ -207,6 +217,8 @@ export interface PersistedAgentState {
 }
 
 interface CreateChatOptions {
+  approvalReviewerLookup?: true;
+  approvalReviewerFlow?: AgentChat["approvalReviewerFlow"];
   page?: AgentChatSnapshot;
   context?: string;
   workspaceName?: string;
@@ -303,6 +315,17 @@ const createChatRecord = (options: CreateChatOptions = {}): AgentChat => {
     requiresAIConfiguration: false,
     interrupted: false,
     runId: null,
+    ...(options.approvalReviewerLookup ||
+    options.approvalReviewerFlow !== undefined
+      ? { approvalReviewerLookup: true }
+      : {}),
+    ...(options.approvalReviewerFlow !== undefined
+      ? {
+          approvalReviewerFlow: normalizeApprovalReviewerFlow(
+            options.approvalReviewerFlow
+          ),
+        }
+      : {}),
     ...(capability ? { capability } : {}),
   };
 };
@@ -323,6 +346,11 @@ const isRecord = (value: unknown): value is Record<string, unknown> => {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 };
 
+const hasInvalidSqlPage = (value: unknown): boolean =>
+  isRecord(value) &&
+  value.sqlEditor !== undefined &&
+  !normalizeAgentChatSnapshot(value);
+
 const normalizeFollowUpSourceId = (value: unknown): string | undefined => {
   if (value === undefined) return undefined;
   // Dropping an invalid marker would silently restore latest-query fallback.
@@ -334,7 +362,13 @@ const normalizeFollowUpSourceId = (value: unknown): string | undefined => {
 const normalizeDraft = (raw: unknown): AgentDraft | null => {
   if (!isRecord(raw) || typeof raw.text !== "string") return null;
   const followUpSourceId = normalizeFollowUpSourceId(raw.followUpSourceId);
-  const provenance = followUpSourceId !== undefined ? { followUpSourceId } : {};
+  const queuedSqlPage = normalizeAgentChatSnapshot(raw.queuedSqlPage);
+  const provenance = {
+    ...(followUpSourceId !== undefined ? { followUpSourceId } : {}),
+    ...(raw.queuedSqlPage !== undefined
+      ? { queuedSqlPage: queuedSqlPage?.sqlEditor ? queuedSqlPage : null }
+      : {}),
+  };
   if (raw.mentions !== undefined) {
     const mentions = normalizeAgentResourceMentions(raw.text, raw.mentions);
     return {
@@ -432,13 +466,12 @@ const normalizeQueuedUserMessage = (
     typeof raw.chatId !== "string" ||
     !chatIds.has(raw.chatId) ||
     typeof raw.text !== "string" ||
-    !raw.text.trim() ||
-    !isRecord(raw.page) ||
-    typeof raw.page.path !== "string" ||
-    typeof raw.page.title !== "string"
+    !raw.text.trim()
   ) {
     return null;
   }
+  const page = normalizeAgentChatSnapshot(raw.page);
+  if (!page) return null;
   const resourceReferences = normalizeAgentResourceReferences(
     raw.resourceReferences,
     raw.resourceReference
@@ -448,7 +481,7 @@ const normalizeQueuedUserMessage = (
     id: raw.id,
     chatId: raw.chatId,
     text: raw.text,
-    page: { path: raw.page.path, title: raw.page.title },
+    page,
     ...(maskingPage ? { maskingPage } : {}),
     ...(raw.fromFollowUpQueue === true ? { fromFollowUpQueue: true } : {}),
     runMode:
@@ -489,6 +522,7 @@ const restorePromotedFollowUp = (
 };
 
 type DraftHandoffKind =
+  | "draft-approval-rule"
   | "draft-masking-rule"
   | "draft-masking-exemption"
   | "draft-semantic-type";
@@ -510,7 +544,9 @@ const normalizeDraftHandoff = (
     ? {
         draftId: receipt.draftId,
         outcome: receipt.outcome,
-        ...(kind !== "draft-masking-rule" && receipt.created === true
+        ...((kind === "draft-masking-exemption" ||
+          kind === "draft-semantic-type") &&
+        receipt.created === true
           ? { created: true as const }
           : {}),
       }
@@ -536,6 +572,28 @@ const normalizeMessage = (
 ): AgentMessage => {
   const message = isRecord(raw) ? raw : {};
   const metadata = isRecord(message.metadata) ? message.metadata : null;
+  const role =
+    message.role === "assistant" ||
+    message.role === "system" ||
+    message.role === "tool"
+      ? message.role
+      : "user";
+  const hasSqlTurn = role === "user" || role === "assistant";
+  const sqlEditor = hasSqlTurn
+    ? normalizeAgentSqlEditorSnapshot(metadata?.sqlEditor)
+    : undefined;
+  const sqlEditorContextInvalid =
+    hasSqlTurn &&
+    (metadata?.sqlEditorContextInvalid === true ||
+      (metadata?.sqlEditor !== undefined && !sqlEditor));
+  const provenance =
+    sqlEditor && !sqlEditorContextInvalid && role === "assistant"
+      ? normalizeAgentSqlActionProvenance(metadata?.sqlActionProvenance)
+      : undefined;
+  const sqlActionProvenance =
+    metadata?.runId === undefined || metadata.runId === provenance?.runId
+      ? provenance
+      : undefined;
   const resourceReferences = metadata
     ? normalizeAgentResourceReferences(
         metadata.resourceReferences,
@@ -567,12 +625,7 @@ const normalizeMessage = (
           : chatId,
     createdTs:
       typeof message.createdTs === "number" ? message.createdTs : fallbackTs,
-    role:
-      message.role === "assistant" ||
-      message.role === "system" ||
-      message.role === "tool"
-        ? message.role
-        : "user",
+    role,
     content:
       typeof message.content === "string"
         ? metadata?.queryResultRetention &&
@@ -590,6 +643,28 @@ const normalizeMessage = (
     metadata: metadata
       ? {
           ...(metadata as AgentMessage["metadata"]),
+          ...(metadata.sqlExecutionAction !== undefined
+            ? {
+                sqlExecutionAction:
+                  role === "user"
+                    ? (normalizeSqlExecutionOrigin(
+                        metadata.sqlExecutionAction
+                      ) ?? (true as const))
+                    : undefined,
+              }
+            : {}),
+          ...(metadata.sqlEditor !== undefined ? { sqlEditor } : {}),
+          ...(metadata.sqlEditorContextInvalid !== undefined ||
+          sqlEditorContextInvalid
+            ? {
+                sqlEditorContextInvalid: sqlEditorContextInvalid
+                  ? true
+                  : undefined,
+              }
+            : {}),
+          ...(metadata.sqlActionProvenance !== undefined
+            ? { sqlActionProvenance }
+            : {}),
           submittedAccessGrants: undefined,
           actionReceipts: receipts?.length ? receipts : undefined,
           followUpSourceId: normalizeFollowUpSourceId(
@@ -603,6 +678,12 @@ const normalizeMessage = (
           maskingRuleDraftHandoff: normalizeDraftHandoff(
             metadata.maskingRuleDraftHandoff,
             "draft-masking-rule",
+            message.role,
+            actions
+          ),
+          approvalRuleDraftHandoff: normalizeDraftHandoff(
+            metadata.approvalRuleDraftHandoff,
+            "draft-approval-rule",
             message.role,
             actions
           ),
@@ -749,6 +830,18 @@ const normalizePendingAsk = (
   const defaultResource = normalizeAgentResourceReference(
     pendingAsk.defaultResource
   );
+  const projectInput =
+    pendingAsk.inputResourceKind === "project" &&
+    (pendingAsk.kind === undefined || pendingAsk.kind === "input") &&
+    pendingAsk.options === undefined &&
+    pendingAsk.defaultValue === undefined &&
+    pendingAsk.defaultResource === undefined &&
+    pendingAsk.resourceProject === undefined &&
+    pendingAsk.apiPermission === undefined &&
+    (pendingAsk.resourceKind === undefined ||
+      pendingAsk.resourceKind === "none") &&
+    pendingAsk.confirmLabel === undefined &&
+    pendingAsk.cancelLabel === undefined;
   const hasBoundDefault =
     kind === "input" &&
     defaultResource?.kind === "database" &&
@@ -771,6 +864,7 @@ const normalizePendingAsk = (
     toolCallId: pendingAsk.toolCallId,
     prompt: pendingAsk.prompt,
     kind,
+    ...(projectInput ? { inputResourceKind: "project" as const } : {}),
     ...(resourceProject ? { resourceProject } : {}),
     ...(kind === "confirm" &&
     typeof apiPermission?.actionId === "string" &&
@@ -807,6 +901,36 @@ const normalizePendingAsk = (
 const normalizeChat = (raw: unknown): AgentChat => {
   const chat = isRecord(raw) ? raw : {};
   const now = Date.now();
+  if (
+    chat.legacySqlImport !== undefined ||
+    (typeof chat.id === "string" && chat.id.startsWith("legacy-sql:"))
+  ) {
+    const source = isRecord(chat.legacySqlImport) ? chat.legacySqlImport : {};
+    return {
+      id: typeof chat.id === "string" ? chat.id : uuidv4(),
+      title: typeof chat.title === "string" ? chat.title : "",
+      createdTs: typeof chat.createdTs === "number" ? chat.createdTs : now,
+      updatedTs: typeof chat.updatedTs === "number" ? chat.updatedTs : now,
+      workspaceName:
+        typeof chat.workspaceName === "string" ? chat.workspaceName : undefined,
+      context:
+        typeof chat.context === "string" &&
+        chat.context.trim() === chat.context &&
+        /^projects\/(?!-$)[A-Za-z0-9_-]+$/.test(chat.context)
+          ? chat.context
+          : undefined,
+      archived: Boolean(chat.archived),
+      status: "idle",
+      totalTokensUsed: 0,
+      legacySqlImport: {
+        version: 1,
+        readOnly: true,
+        sourceId: typeof source.sourceId === "string" ? source.sourceId : "",
+        instance: typeof source.instance === "string" ? source.instance : "",
+        database: typeof source.database === "string" ? source.database : "",
+      },
+    };
+  }
   const status =
     chat.status === "running" ||
     chat.status === "awaiting_user" ||
@@ -863,15 +987,7 @@ const normalizeChat = (raw: unknown): AgentChat => {
             }),
           }
         : undefined,
-    page:
-      isRecord(chat.page) &&
-      typeof chat.page.path === "string" &&
-      typeof chat.page.title === "string"
-        ? {
-            path: chat.page.path,
-            title: chat.page.title,
-          }
-        : undefined,
+    page: normalizeAgentChatSnapshot(chat.page),
     archived: Boolean(chat.archived),
     lastError:
       typeof chat.lastError === "string"
@@ -889,6 +1005,19 @@ const normalizeChat = (raw: unknown): AgentChat => {
       chat.runMode === "read-only" || chat.runMode === "default"
         ? chat.runMode
         : undefined,
+    ...(chat.approvalReviewerLookup !== undefined ||
+    chat.approvalReviewerFlow !== undefined ||
+    chat.approvalReviewerEditor !== undefined
+      ? { approvalReviewerLookup: true }
+      : {}),
+    ...(chat.approvalReviewerFlow !== undefined ||
+    chat.approvalReviewerEditor !== undefined
+      ? {
+          approvalReviewerFlow: normalizeApprovalReviewerFlow(
+            chat.approvalReviewerFlow
+          ),
+        }
+      : {}),
     ...(chat.capability !== undefined
       ? { capability: normalizeAgentDiagnosticCapability(chat.capability) }
       : {}),
@@ -929,6 +1058,16 @@ function applyChatAccounting(chat: AgentChat) {
   }
 }
 
+function matchesRunSqlSnapshot(
+  message: AgentMessage | undefined,
+  page: AgentChatSnapshot | undefined
+) {
+  return (
+    !message?.metadata?.sqlEditorContextInvalid &&
+    samePersistedValue(message?.metadata?.sqlEditor, page?.sqlEditor)
+  );
+}
+
 function isValidChatCheckpoint(
   chat: AgentChat,
   messages: AgentMessage[],
@@ -947,6 +1086,7 @@ function isValidChatCheckpoint(
     chat.runBudget?.runId === checkpoint.runId &&
     root >= 0 &&
     through >= root &&
+    matchesRunSqlSnapshot(messages[root], checkpoint.bindings.page) &&
     samePersistedValue(chat.capability, checkpoint.bindings.capability)
   );
 }
@@ -1009,14 +1149,33 @@ const normalizePersistedState = (
   ) {
     throw new Error("Cannot restore the owner of an Agent API journal");
   }
-  const chats = rawChats
-    .filter(
-      (chat) =>
-        !isRecord(chat) ||
-        chat.capability === undefined ||
-        normalizeAgentDiagnosticCapability(chat.capability) !== undefined
+  const malformedSqlRuns = new Map<string, unknown>();
+  const chats = rawChats.flatMap((rawChat) => {
+    if (
+      isRecord(rawChat) &&
+      rawChat.capability !== undefined &&
+      !normalizeAgentDiagnosticCapability(rawChat.capability)
     )
-    .map((chat) => normalizeChat(chat));
+      return [];
+    const chat = normalizeChat(rawChat);
+    if (isRecord(rawChat)) {
+      const checkpoint = isRecord(rawChat.runCheckpoint)
+        ? rawChat.runCheckpoint
+        : undefined;
+      const bindings =
+        checkpoint && isRecord(checkpoint.bindings)
+          ? checkpoint.bindings
+          : undefined;
+      if (
+        hasInvalidSqlPage(bindings?.page) ||
+        (bindings?.executionOrigin !== undefined && !chat.runCheckpoint) ||
+        (hasInvalidSqlPage(rawChat.page) &&
+          (chat.runId || chat.status !== "idle" || chat.interrupted))
+      )
+        malformedSqlRuns.set(chat.id, checkpoint?.rootUserMessageId);
+    }
+    return [chat];
+  });
   const ownerIds = new Set(chats.map((chat) => chat.id));
   for (const buckets of [raw.messagesByChatId, raw.messagesByThreadId]) {
     if (!isRecord(buckets)) continue;
@@ -1046,10 +1205,38 @@ const normalizePersistedState = (
   const rawStartupMessages = isRecord(raw.queuedUserMessagesByChatId)
     ? raw.queuedUserMessagesByChatId
     : {};
+  const blockedQueueIdsByChat = new Map<string, Set<string>>();
+  const blockMalformedQueueEntry = (value: unknown, owner?: string) => {
+    if (
+      !isRecord(value) ||
+      typeof value.id !== "string" ||
+      typeof value.chatId !== "string" ||
+      (owner !== undefined && owner !== value.chatId) ||
+      !hasInvalidSqlPage(value.page)
+    )
+      return;
+    const blocked =
+      blockedQueueIdsByChat.get(value.chatId) ?? new Set<string>();
+    blocked.add(value.id);
+    blockedQueueIdsByChat.set(value.chatId, blocked);
+  };
+  for (const [chatId, value] of Object.entries(rawStartupMessages))
+    blockMalformedQueueEntry(value, chatId);
+  blockMalformedQueueEntry(raw.queuedUserMessage);
+  for (const [chatId, queue] of Object.entries(rawFollowUpQueues))
+    if (isRecord(queue) && Array.isArray(queue.messages))
+      for (const value of queue.messages)
+        blockMalformedQueueEntry(value, chatId);
+  const isBlockedQueueEntry = (value: unknown) =>
+    isRecord(value) &&
+    typeof value.chatId === "string" &&
+    typeof value.id === "string" &&
+    blockedQueueIdsByChat.get(value.chatId)?.has(value.id);
   const rawActiveChatIds = Array.isArray(raw.activeChatIds)
     ? raw.activeChatIds.filter((id): id is string => typeof id === "string")
     : [];
   const activeFollowUpOwners = new Set<string>();
+  const blockedRunIds = new Set<string>();
 
   for (const chat of chats) {
     const rawMessages: unknown[] = Array.isArray(rawMessagesByChatId[chat.id])
@@ -1066,6 +1253,22 @@ const normalizePersistedState = (
         )
       )
     );
+    if (chat.legacySqlImport) {
+      messagesByChatId[chat.id] = messages
+        .filter((m) => m.role === "user" || m.role === "assistant")
+        .map((m) => ({
+          id: m.id,
+          chatId: chat.id,
+          role: m.role,
+          createdTs: m.createdTs,
+          content: m.content,
+          metadata: {
+            legacySqlStatus: m.metadata?.legacySqlStatus,
+            error: m.metadata?.error,
+          },
+        }));
+      continue;
+    }
     if (userEmail && scopeKey?.startsWith(AGENT_RUN_STATE_KEY + ".")) {
       const legacyKey = scopeKey.replace(AGENT_RUN_STATE_KEY, AGENT_STATE_KEY);
       for (const attempt of chat.apiAttempts ?? []) {
@@ -1084,6 +1287,44 @@ const normalizePersistedState = (
     );
     if (chat.legacyUsage || chat.modelAttempts || chat.runBudget)
       applyChatAccounting(chat);
+    const malformedRun = malformedSqlRuns.has(chat.id);
+    const rootMessageId =
+      malformedSqlRuns.get(chat.id) ?? chat.runCheckpoint?.rootUserMessageId;
+    const rootMessage = rootMessageId
+      ? messages.find(({ id, role }) => id === rootMessageId && role === "user")
+      : messages.findLast(({ role }) => role === "user");
+    const invalidRoot =
+      rootMessage &&
+      (rootMessage.metadata?.sqlEditorContextInvalid ||
+        isBlockedQueueEntry(rootMessage));
+    const invalidRun =
+      malformedRun ||
+      invalidRoot ||
+      (chat.runCheckpoint &&
+        !matchesRunSqlSnapshot(
+          rootMessage,
+          chat.runCheckpoint.bindings.page
+        )) ||
+      (chat.runId &&
+        messages.some(
+          ({ metadata }) =>
+            metadata?.runId === chat.runId && metadata?.sqlEditorContextInvalid
+        ));
+    if (invalidRun) {
+      blockedRunIds.add(chat.id);
+      if (rootMessage)
+        rootMessage.metadata = {
+          ...rootMessage.metadata,
+          sqlEditorContextInvalid: true,
+        };
+      chat.status = DEFAULT_CHAT_STATUS;
+      chat.runId = null;
+      chat.runCheckpoint = undefined;
+      chat.interrupted = false;
+      chat.interruptionReason = undefined;
+      chat.lastError = null;
+      chat.requiresAIConfiguration = false;
+    }
     if (
       chat.runCheckpoint &&
       !isValidChatCheckpoint(chat, messages, chat.runCheckpoint)
@@ -1117,10 +1358,13 @@ const normalizePersistedState = (
     if (
       preserveActiveFollowUpOwners &&
       !chat.archived &&
-      ((isRecord(startup) && startup.fromFollowUpQueue === true) ||
+      !invalidRun &&
+      ((isRecord(startup) &&
+        startup.fromFollowUpQueue === true &&
+        !isBlockedQueueEntry(startup)) ||
         (isRecord(followUps) &&
           Array.isArray(followUps.messages) &&
-          followUps.messages.length > 0 &&
+          followUps.messages.some((value) => !isBlockedQueueEntry(value)) &&
           (chat.status === "running" ||
             chat.status === "awaiting_user" ||
             rawActiveChatIds.includes(chat.id))))
@@ -1169,9 +1413,12 @@ const normalizePersistedState = (
     }
   }
 
-  const chatIds = new Set(chats.map((chat) => chat.id));
+  const chatIds = new Set(
+    chats.filter((chat) => !chat.legacySqlImport).map((chat) => chat.id)
+  );
   const queuedUserMessagesByChatId: Record<string, QueuedUserMessage> = {};
   for (const [chatId, value] of Object.entries(rawStartupMessages)) {
+    if (isBlockedQueueEntry(value)) continue;
     const message = normalizeQueuedUserMessage(value, chatIds);
     if (message?.chatId === chatId) {
       queuedUserMessagesByChatId[chatId] = message;
@@ -1182,21 +1429,28 @@ const normalizePersistedState = (
     chatIds
   );
   if (legacyQueuedMessage) {
-    queuedUserMessagesByChatId[legacyQueuedMessage.chatId] ??=
-      legacyQueuedMessage;
+    if (!isBlockedQueueEntry(legacyQueuedMessage))
+      queuedUserMessagesByChatId[legacyQueuedMessage.chatId] ??=
+        legacyQueuedMessage;
   }
 
   const followUpQueuesByChatId: Record<string, AgentFollowUpQueue> = {};
   if (Object.keys(rawFollowUpQueues).length) {
     for (const chat of chats) {
       const queue = rawFollowUpQueues[chat.id];
-      if (chat.archived || !isRecord(queue) || !Array.isArray(queue.messages))
+      if (
+        chat.legacySqlImport ||
+        chat.archived ||
+        !isRecord(queue) ||
+        !Array.isArray(queue.messages)
+      )
         continue;
       const seen = new Set(messagesByChatId[chat.id]?.map(({ id }) => id));
       const startup = queuedUserMessagesByChatId[chat.id];
       if (startup) seen.add(startup.id);
       const messages: QueuedUserMessage[] = [];
       for (const value of queue.messages) {
+        if (isBlockedQueueEntry(value)) continue;
         const message = normalizeQueuedUserMessage(value, chatIds);
         if (message?.chatId !== chat.id || seen.has(message.id)) continue;
         seen.add(message.id);
@@ -1207,6 +1461,7 @@ const normalizePersistedState = (
           messages,
           paused:
             chat.archived ||
+            blockedRunIds.has(chat.id) ||
             (recoverInterruptedRuns && !activeFollowUpOwners.has(chat.id)) ||
             queue.paused !== false,
         };
@@ -1258,6 +1513,11 @@ const normalizePersistedState = (
 
   return {
     currentChatId,
+    ...(Array.isArray(raw.legacySqlSourceIds) &&
+    raw.legacySqlSourceIds.length <= 20 &&
+    raw.legacySqlSourceIds.every((id) => typeof id === "string")
+      ? { legacySqlSourceIds: raw.legacySqlSourceIds as string[] }
+      : {}),
     chats,
     messagesByChatId,
     pendingAskByChatId,
@@ -1270,6 +1530,7 @@ const normalizePersistedState = (
       ? rawActiveChatIds.filter(
           (id) =>
             chatIds.has(id) &&
+            !blockedRunIds.has(id) &&
             (!recoverInterruptedRuns || activeFollowUpOwners.has(id))
         )
       : undefined,
@@ -1279,6 +1540,7 @@ const normalizePersistedState = (
 // --- Zustand store types ---
 
 export interface AgentState {
+  legacySqlSourceIds?: string[];
   recoverLegacyApiAttempts: (
     chatId: string,
     lease?: AgentRunLease
@@ -1295,6 +1557,8 @@ export interface AgentState {
   settleAgentApiAttempt: AgentApiDispatchContext["settleAgentApiAttempt"];
   // Window state
   visible: boolean;
+  // A callable reference keeps the mounted DOM out of Immer drafts.
+  sqlEditorHost: (() => AgentSqlEditorHost) | undefined;
   size: { width: number; height: number };
   sidebarWidth: number;
   minimized: boolean;
@@ -1310,6 +1574,16 @@ export interface AgentState {
   userEmail: string | null;
   chats: AgentChat[];
   messagesByChatId: Record<string, AgentMessage[]>;
+  // Volatile feedback survives response remounts without entering chat history.
+  draftActionFailuresByChatId: Record<
+    string,
+    Record<string, DraftHandoffFailure>
+  >;
+  setDraftActionFailure: (
+    chatId: string,
+    key: string,
+    failure?: DraftHandoffFailure
+  ) => void;
   pendingAskByChatId: Record<string, AgentPendingAsk>;
   draftsByChatId: Record<string, AgentDraft>;
   landingDraft: AgentDraft;
@@ -1388,11 +1662,11 @@ export interface AgentState {
   updateChatPage: (chatId: string, page: AgentChatSnapshot) => AgentChat | null;
   renameChat: (chatId: string, title: string) => AgentChat | null;
   archiveChat: (chatId: string) => AgentChat | null;
-  archiveAllActiveChats: () => number;
+  archiveAllActiveChats: (context?: string) => number;
   unarchiveChat: (chatId: string) => AgentChat | null;
-  unarchiveAllArchivedChats: () => number;
+  unarchiveAllArchivedChats: (context?: string) => number;
   deleteChat: (chatId: string) => boolean;
-  deleteAllArchivedChats: () => number;
+  deleteAllArchivedChats: (context?: string) => number;
   registerExpressionDraftTarget: (
     chatId: string,
     target: AgentExpressionDraftTarget,
@@ -1432,6 +1706,7 @@ export interface AgentState {
     outcome: "opened" | "applied"
   ) => AgentMessage | null;
   recordMaskingExemptionDraftHandoff: AgentState["recordMaskingRuleDraftHandoff"];
+  recordApprovalRuleDraftHandoff: AgentState["recordMaskingRuleDraftHandoff"];
   recordSemanticTypeDraftHandoff: (
     chatId: string,
     messageId: string,
@@ -1535,9 +1810,9 @@ export interface AgentState {
   setPendingAsk: (
     chatId: string,
     pendingAsk: AgentPendingAsk
-  ) => AgentPendingAsk;
+  ) => AgentPendingAsk | undefined;
   clearPendingAsk: (chatId?: string | null) => void;
-  awaitUser: (chatId: string, pendingAsk: AgentPendingAsk) => AgentPendingAsk;
+  awaitUser: AgentState["setPendingAsk"];
   recoverPendingAsk: (chatId: string, runId: string) => Promise<boolean>;
   cancelPendingAsk: (chatId?: string | null) => boolean;
   answerPendingAsk: (
@@ -1785,6 +2060,9 @@ const selectPersistedChats = (
     )
   );
   return {
+    ...(state.legacySqlSourceIds
+      ? { legacySqlSourceIds: state.legacySqlSourceIds }
+      : {}),
     currentChatId: ids.has(state.currentChatId ?? "")
       ? state.currentChatId
       : (chats[0]?.id ?? null),
@@ -1832,6 +2110,16 @@ const mergePersistedStates = (
   }
   const chats = [...byId.values()].map(({ chat }) => chat);
   const merged: PersistedAgentState = {
+    ...(existing.legacySqlSourceIds || incoming.legacySqlSourceIds
+      ? {
+          legacySqlSourceIds: [
+            ...new Set([
+              ...(incoming.legacySqlSourceIds ?? []),
+              ...(existing.legacySqlSourceIds ?? []),
+            ]),
+          ].slice(-20),
+        }
+      : {}),
     currentChatId:
       existing.currentChatId && byId.has(existing.currentChatId)
         ? existing.currentChatId
@@ -2008,6 +2296,9 @@ const loadInitialState = (): {
 };
 
 const persistedSnapshot = (state: AgentState): PersistedAgentState => ({
+  ...(state.legacySqlSourceIds
+    ? { legacySqlSourceIds: state.legacySqlSourceIds }
+    : {}),
   currentChatId: state.currentChatId,
   chats: state.chats,
   messagesByChatId: state.messagesByChatId,
@@ -2143,6 +2434,7 @@ const mergeDraftHandoffs = (
     return message;
   let metadata = message.metadata;
   for (const [key, kind] of [
+    ["approvalRuleDraftHandoff", "draft-approval-rule"],
     ["maskingRuleDraftHandoff", "draft-masking-rule"],
     ["maskingExemptionDraftHandoff", "draft-masking-exemption"],
     ["semanticTypeDraftHandoff", "draft-semantic-type"],
@@ -2244,6 +2536,7 @@ const chatExecution = (state: PersistedAgentState, chat: AgentChat) => {
         if (!message.metadata) return message;
         const {
           maskingRuleDraftHandoff: _ruleReceipt,
+          approvalRuleDraftHandoff: _approvalReceipt,
           maskingExemptionDraftHandoff: _exemptionReceipt,
           semanticTypeDraftHandoff: _typeReceipt,
           submittedAccessGrants: _accessGrantReceipts,
@@ -2304,6 +2597,8 @@ const rebasePersistedChanges = (
   const localChats = new Map(local.chats.map((chat) => [chat.id, chat]));
   const remoteChats = new Map(remote.chats.map((chat) => [chat.id, chat]));
   const result = createEmptyPersistedState();
+  if (remote.legacySqlSourceIds)
+    result.legacySqlSourceIds = remote.legacySqlSourceIds;
   result.activeChatIds = [];
   for (const id of new Set([...remoteChats.keys(), ...localChats.keys()])) {
     const previous = baseChats.get(id);
@@ -2374,6 +2669,28 @@ const rebasePersistedChanges = (
     }
     if (current?.capability || incoming?.capability) {
       chat.capability = current?.capability ?? incoming?.capability;
+    }
+    if (current?.approvalReviewerLookup || incoming?.approvalReviewerLookup) {
+      chat.approvalReviewerLookup = true;
+    }
+    if (
+      current?.approvalReviewerFlow !== undefined ||
+      incoming?.approvalReviewerFlow !== undefined
+    ) {
+      chat.approvalReviewerLookup = true;
+      chat.approvalReviewerFlow =
+        current?.approvalReviewerFlow !== undefined &&
+        incoming?.approvalReviewerFlow !== undefined &&
+        !samePersistedValue(
+          current.approvalReviewerFlow,
+          incoming.approvalReviewerFlow
+        )
+          ? null
+          : normalizeApprovalReviewerFlow(
+              current?.approvalReviewerFlow !== undefined
+                ? current.approvalReviewerFlow
+                : incoming?.approvalReviewerFlow
+            );
     }
     if (current && incoming && previous) {
       for (const key of [
@@ -2567,7 +2884,7 @@ export const createAgentStore = () => {
         if (!synchronizeState(get(), false) || get().remoteBusyChatIds[chatId])
           return null;
         const chat = _getChat(chatId);
-        return chat && !chat.archived ? chat : null;
+        return chat && !chat.archived && !chat.legacySqlImport ? chat : null;
       };
 
       const pauseFollowUpQueue = (state: AgentState, chatId: string) => {
@@ -2609,8 +2926,14 @@ export const createAgentStore = () => {
       };
 
       const recordMaskingDraftHandoff = (
-        kind: "draft-masking-rule" | "draft-masking-exemption",
-        key: "maskingRuleDraftHandoff" | "maskingExemptionDraftHandoff",
+        kind:
+          | "draft-masking-rule"
+          | "draft-masking-exemption"
+          | "draft-approval-rule",
+        key:
+          | "maskingRuleDraftHandoff"
+          | "maskingExemptionDraftHandoff"
+          | "approvalRuleDraftHandoff",
         chatId: string,
         messageId: string,
         draftId: string,
@@ -2651,6 +2974,7 @@ export const createAgentStore = () => {
       return {
         // Window state
         visible: false,
+        sqlEditorHost: undefined,
         size: initialWindowState.size,
         sidebarWidth: initialWindowState.sidebarWidth,
         minimized: false,
@@ -2695,6 +3019,7 @@ export const createAgentStore = () => {
         userEmail: null,
         chats: initial.chats,
         messagesByChatId: initial.messagesByChatId,
+        draftActionFailuresByChatId: {},
         pendingAskByChatId: initial.pendingAskByChatId,
         draftsByChatId: initial.draftsByChatId,
         landingDraft: { text: "" },
@@ -2771,18 +3096,34 @@ export const createAgentStore = () => {
         },
 
         setDraft: (chatId, draft) => {
+          if (_getChat(chatId)?.legacySqlImport) return;
           if (!_getChat(chatId)) return;
           const normalized = normalizeDraft(draft);
           if (!normalized) return;
-          const { followUpSourceId: source, ...previous } =
-            get().getDraft(chatId);
-          const { followUpSourceId: nextSource, ...next } = normalized;
-          if (source !== undefined) {
+          const {
+            followUpSourceId: source,
+            queuedSqlPage: page,
+            ...previous
+          } = get().getDraft(chatId);
+          const {
+            followUpSourceId: nextSource,
+            queuedSqlPage: nextPage,
+            ...next
+          } = normalized;
+          if (source !== undefined || page !== undefined) {
             const unchanged = JSON.stringify(previous) === JSON.stringify(next);
-            if (unchanged && nextSource === undefined)
+            if (unchanged && source !== undefined && nextSource === undefined)
               normalized.followUpSourceId = source;
             if (!unchanged && nextSource === source)
               delete normalized.followUpSourceId;
+            if (unchanged && page !== undefined && nextPage === undefined)
+              normalized.queuedSqlPage = page;
+            if (
+              !unchanged &&
+              page !== undefined &&
+              samePersistedValue(page, nextPage)
+            )
+              delete normalized.queuedSqlPage;
           }
           set((state) => {
             if (
@@ -2875,7 +3216,10 @@ export const createAgentStore = () => {
 
         queueUserMessage: (message) => {
           get().syncState();
+          const page = normalizeAgentChatSnapshot(message.page);
           if (
+            !page ||
+            _getChat(message.chatId)?.legacySqlImport ||
             get().remoteBusyChatIds[message.chatId] ||
             _getChat(message.chatId)?.status !== "idle" ||
             _getChat(message.chatId)?.runCheckpoint?.suspension ===
@@ -2897,6 +3241,7 @@ export const createAgentStore = () => {
           set((state) => {
             state.queuedUserMessagesByChatId[message.chatId] = {
               ...rest,
+              page,
               id: uuidv4(),
               ...(followUpSourceId !== undefined
                 ? {
@@ -3006,6 +3351,9 @@ export const createAgentStore = () => {
           const source = state.getMessages(chatId).at(-1);
           const promoted =
             head.followUpSourceId === undefined &&
+            !head.page.sqlEditor &&
+            !source?.metadata?.sqlEditor &&
+            !source?.metadata?.sqlEditorContextInvalid &&
             !head.resourceReference &&
             !head.resourceReferences?.length &&
             source?.chatId === chatId &&
@@ -3085,10 +3433,17 @@ export const createAgentStore = () => {
                 role: "user",
                 content: queued.text,
                 metadata:
+                  queued.page.sqlEditor ||
                   queued.resourceReferences ||
                   queued.resourceReference ||
                   queued.followUpSourceId !== undefined
                     ? {
+                        ...(queued.page.sqlEditor
+                          ? {
+                              route: queued.page.path,
+                              sqlEditor: queued.page.sqlEditor,
+                            }
+                          : {}),
                         ...(queued.resourceReferences
                           ? { resourceReferences: queued.resourceReferences }
                           : queued.resourceReference
@@ -3195,7 +3550,10 @@ export const createAgentStore = () => {
           }
 
           const isReusable = (chat: AgentChat) =>
+            !chat.legacySqlImport &&
+            !chat.approvalReviewerLookup &&
             !chat.archived &&
+            !get().remoteBusyChatIds[chat.id] &&
             chat.capability === undefined &&
             chat.status === "idle" &&
             !get().getPendingAsk(chat.id) &&
@@ -3334,9 +3692,10 @@ export const createAgentStore = () => {
           return _getChat(chatId);
         },
 
-        archiveAllActiveChats: () => {
+        archiveAllActiveChats: (context) => {
           get().syncState();
           const canArchive = (state: AgentState, chat: AgentChat) =>
+            (context === undefined || chat.context === context) &&
             !chat.archived &&
             !(
               state.remoteBusyChatIds[chat.id] &&
@@ -3404,10 +3763,14 @@ export const createAgentStore = () => {
           return _getChat(chatId);
         },
 
-        unarchiveAllArchivedChats: () => {
+        unarchiveAllArchivedChats: (context) => {
           let unarchivedCount = 0;
           set((state) => {
-            const archivedChats = state.chats.filter((chat) => chat.archived);
+            const archivedChats = state.chats.filter(
+              (chat) =>
+                chat.archived &&
+                (context === undefined || chat.context === context)
+            );
             unarchivedCount = archivedChats.length;
             if (unarchivedCount === 0) return;
 
@@ -3434,6 +3797,7 @@ export const createAgentStore = () => {
           set((state) => {
             state.chats = state.chats.filter((c) => c.id !== chatId);
             delete state.messagesByChatId[chatId];
+            delete state.draftActionFailuresByChatId[chatId];
             delete state.pendingAskByChatId[chatId];
             delete state.draftsByChatId[chatId];
             delete state.abortControllersByChatId[chatId];
@@ -3463,11 +3827,14 @@ export const createAgentStore = () => {
           return true;
         },
 
-        deleteAllArchivedChats: () => {
+        deleteAllArchivedChats: (context) => {
           get().syncState();
           const archivedChatIds = get()
             .chats.filter(
-              (chat) => chat.archived && !get().remoteBusyChatIds[chat.id]
+              (chat) =>
+                chat.archived &&
+                (context === undefined || chat.context === context) &&
+                !get().remoteBusyChatIds[chat.id]
             )
             .map((chat) => chat.id);
           for (const chatId of archivedChatIds) {
@@ -3477,7 +3844,10 @@ export const createAgentStore = () => {
           let deletedCount = 0;
           set((state) => {
             const archivedChats = state.chats.filter(
-              (chat) => chat.archived && !state.remoteBusyChatIds[chat.id]
+              (chat) =>
+                chat.archived &&
+                (context === undefined || chat.context === context) &&
+                !state.remoteBusyChatIds[chat.id]
             );
             deletedCount = archivedChats.length;
             if (deletedCount === 0) return;
@@ -3487,6 +3857,7 @@ export const createAgentStore = () => {
             );
             for (const chatId of deletedChatIds) {
               delete state.messagesByChatId[chatId];
+              delete state.draftActionFailuresByChatId[chatId];
               delete state.pendingAskByChatId[chatId];
               delete state.draftsByChatId[chatId];
               delete state.abortControllersByChatId[chatId];
@@ -3512,6 +3883,39 @@ export const createAgentStore = () => {
             }
           });
           return deletedCount;
+        },
+
+        setDraftActionFailure: (chatId, key, failure) => {
+          const state = get();
+          const scope = currentScopeKey(state);
+          const chat = _getChat(chatId);
+          if (
+            !scope ||
+            !ownsApiScope(state, scope) ||
+            !chat ||
+            chat.archived ||
+            chat.legacySqlImport ||
+            (chat.workspaceName &&
+              chat.workspaceName !== state.workspaceName) ||
+            !key ||
+            (failure !== undefined &&
+              failure !== "blocked" &&
+              failure !== "retryable") ||
+            state.draftActionFailuresByChatId[chatId]?.[key] === failure
+          )
+            return;
+          set((draft) => {
+            if (failure) {
+              draft.draftActionFailuresByChatId[chatId] ??= {};
+              draft.draftActionFailuresByChatId[chatId][key] = failure;
+            } else {
+              const entries = draft.draftActionFailuresByChatId[chatId];
+              if (!entries) return;
+              delete entries[key];
+              if (!Object.keys(entries).length)
+                delete draft.draftActionFailuresByChatId[chatId];
+            }
+          });
         },
 
         setSqlFixSource: (chatId, source) => {
@@ -3583,6 +3987,7 @@ export const createAgentStore = () => {
           if (message.role === "user") get().syncState();
           if (message.chatId && !_getChat(message.chatId)) return null;
           const chatId = message.chatId ?? get().ensureCurrentChat().id;
+          if (_getChat(chatId)?.legacySqlImport) return null;
           if (
             message.role === "tool" &&
             message.toolCallId &&
@@ -3656,6 +4061,7 @@ export const createAgentStore = () => {
         },
 
         appendToolCall: (chatId, messageId, toolCall) => {
+          if (_getChat(chatId)?.legacySqlImport) return null;
           const messages = get().messagesByChatId[chatId] ?? [];
           const message = messages.find((m) => m.id === messageId);
           if (!message) return null;
@@ -3675,6 +4081,7 @@ export const createAgentStore = () => {
         },
 
         appendContinueActions: (chatId, messageId, newActions, references) => {
+          if (_getChat(chatId)?.legacySqlImport) return null;
           const messages = get().messagesByChatId[chatId];
           const message = messages?.at(-1);
           if (
@@ -3891,6 +4298,15 @@ export const createAgentStore = () => {
             ) ?? null
           );
         },
+        recordApprovalRuleDraftHandoff: (chatId, messageId, draftId, outcome) =>
+          recordMaskingDraftHandoff(
+            "draft-approval-rule",
+            "approvalRuleDraftHandoff",
+            chatId,
+            messageId,
+            draftId,
+            outcome
+          ),
         recordMaskingRuleDraftHandoff: (chatId, messageId, draftId, outcome) =>
           recordMaskingDraftHandoff(
             "draft-masking-rule",
@@ -3953,6 +4369,7 @@ export const createAgentStore = () => {
 
         // Status
         setChatStatus: (chatId, status, options = {}) => {
+          if (_getChat(chatId)?.legacySqlImport) return null;
           if (!_getChat(chatId) || get().remoteBusyChatIds[chatId]) return null;
           set((state) => {
             const chat = state.chats.find((c) => c.id === chatId);
@@ -3994,14 +4411,21 @@ export const createAgentStore = () => {
         },
 
         startChatRun: (chatId, page, options = {}) => {
+          if (_getChat(chatId)?.legacySqlImport) return;
+          const normalizedPage = page && normalizeAgentChatSnapshot(page);
+          const root = get()
+            .getMessages(chatId)
+            .findLast(({ role }) => role === "user");
           if (
+            (page && !normalizedPage) ||
+            !matchesRunSqlSnapshot(root, normalizedPage) ||
             (currentScopeKey(get()) && !get().canUseAgentExecution()) ||
             _getChat(chatId)?.runCheckpoint ||
             (_getChat(chatId)?.runId && _getChat(chatId)?.runBudget) ||
             _getChat(chatId)?.status === "paused"
           )
             return;
-          get().setChatStatus(chatId, "running", { page });
+          get().setChatStatus(chatId, "running", { page: normalizedPage });
           set((state) => {
             const chat = state.chats.find((c) => c.id === chatId);
             if (chat) {
@@ -4023,6 +4447,7 @@ export const createAgentStore = () => {
           const bindings = normalizeRunBindings(rawBindings);
           if (
             !chat ||
+            chat.legacySqlImport ||
             chat.archived ||
             chat.runCheckpoint ||
             (chat.runId && chat.runBudget) ||
@@ -4034,7 +4459,9 @@ export const createAgentStore = () => {
               .getMessages(chatId)
               .some(
                 (message) =>
-                  message.id === rootUserMessageId && message.role === "user"
+                  message.id === rootUserMessageId &&
+                  message.role === "user" &&
+                  matchesRunSqlSnapshot(message, bindings.page)
               ) ||
             !canOwnRun(get(), chatId)
           )
@@ -4813,6 +5240,7 @@ export const createAgentStore = () => {
         },
 
         recoverChatRun: async (chatId, runId) => {
+          if (_getChat(chatId)?.legacySqlImport) return false;
           get().syncState();
           const chat = _getChat(chatId);
           const state = get();
@@ -4885,6 +5313,7 @@ export const createAgentStore = () => {
 
         // Pending ask
         setPendingAsk: (chatId, pendingAsk) => {
+          if (_getChat(chatId)?.legacySqlImport) return;
           set((state) => {
             state.pendingAskByChatId[chatId] = pendingAsk;
             if (
@@ -4922,6 +5351,14 @@ export const createAgentStore = () => {
         recoverPendingAsk: async (chatId, runId) => {
           get().syncState();
           const chat = _getChat(chatId);
+          const permission = get().getPendingAsk(chatId)?.apiPermission;
+          const expiredSqlPermission =
+            !!chat?.runCheckpoint?.bindings.executionOrigin &&
+            permission?.operationId === "bytebase.v1.SQLService.Query" &&
+            typeof permission.expiresAt === "number" &&
+            Number.isFinite(permission.expiresAt) &&
+            permission.expiresAt > 0 &&
+            Date.now() >= permission.expiresAt;
           if (
             !chat ||
             chat.runId !== runId ||
@@ -4930,7 +5367,8 @@ export const createAgentStore = () => {
             get().getAbortController(chatId) ||
             !supportsAgentRunRecovery() ||
             !canOwnRun(get(), chatId) ||
-            !getAgentRunContinuation(chat, get().getMessages(chatId))
+            (!expiredSqlPermission &&
+              !getAgentRunContinuation(chat, get().getMessages(chatId)))
           )
             return false;
           set((state) => {
@@ -5117,8 +5555,11 @@ export const createAgentStore = () => {
             set((draft) => {
               draft.workspaceName = null;
               draft.userEmail = null;
+              draft.sqlEditorHost = undefined;
               draft.chats = empty.chats;
+              draft.legacySqlSourceIds = undefined;
               draft.messagesByChatId = empty.messagesByChatId;
+              draft.draftActionFailuresByChatId = {};
               draft.pendingAskByChatId = empty.pendingAskByChatId;
               draft.draftsByChatId = empty.draftsByChatId;
               draft.landingDraft = { text: "" };
@@ -5244,8 +5685,11 @@ export const createAgentStore = () => {
             draft.workspaceName = workspaceName;
             draft.storagePressure = undefined;
             draft.userEmail = nextUserEmail;
+            draft.sqlEditorHost = undefined;
             draft.chats = persistedState.chats;
+            draft.legacySqlSourceIds = persistedState.legacySqlSourceIds;
             draft.messagesByChatId = persistedState.messagesByChatId;
+            draft.draftActionFailuresByChatId = {};
             draft.pendingAskByChatId = persistedState.pendingAskByChatId;
             draft.draftsByChatId = persistedState.draftsByChatId;
             draft.landingDraft = { text: "" };
@@ -5388,6 +5832,7 @@ export const createAgentStore = () => {
           const state = ensureCurrentChat(
             loadedState ?? createEmptyPersistedState()
           );
+          const chatIds = new Set(state.chats.map((chat) => chat.id));
           snapshotsByScope.set(key, state);
           storageSnapshotsByScope.delete(key);
           lastSerializedByScope.delete(key);
@@ -5396,7 +5841,11 @@ export const createAgentStore = () => {
             if (serialized) lastSerializedByScope.set(key, serialized);
           }
           set((draft) => {
+            for (const chatId of Object.keys(draft.draftActionFailuresByChatId))
+              if (!chatIds.has(chatId))
+                delete draft.draftActionFailuresByChatId[chatId];
             draft.chats = state.chats;
+            draft.legacySqlSourceIds = state.legacySqlSourceIds;
             draft.messagesByChatId = state.messagesByChatId;
             draft.pendingAskByChatId = state.pendingAskByChatId;
             draft.draftsByChatId = state.draftsByChatId;
@@ -6175,7 +6624,10 @@ export const createAgentStore = () => {
     state: AgentState,
     persist: boolean,
     underLock = false,
-    reclamation?: { resetChatId?: string; discardLegacy?: boolean }
+    reclamation?: {
+      resetChatId?: string;
+      discardLegacy?: boolean;
+    }
   ): boolean => {
     const storage = getSafeStorage();
     const workspaceName = state.workspaceName;
@@ -6376,6 +6828,16 @@ export const createAgentStore = () => {
     applyingSnapshot = true;
     try {
       store.setState((draft) => {
+        for (const chatId of Object.keys(draft.draftActionFailuresByChatId))
+          if (!ids.has(chatId) || chatId === reclamation?.resetChatId)
+            delete draft.draftActionFailuresByChatId[chatId];
+        if (
+          !samePersistedValue(
+            draft.legacySqlSourceIds,
+            merged.legacySqlSourceIds
+          )
+        )
+          draft.legacySqlSourceIds = merged.legacySqlSourceIds;
         if (!samePersistedValue(draft.chats, merged.chats))
           draft.chats = merged.chats;
         if (

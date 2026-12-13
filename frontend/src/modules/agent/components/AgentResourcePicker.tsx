@@ -25,6 +25,7 @@ import { IssueSummary } from "@/components/IssueSummary";
 import { Button } from "@/components/ui/button";
 import { getLayerRoot, LAYER_SURFACE_CLASS } from "@/components/ui/layer";
 import { SearchInput } from "@/components/ui/search-input";
+import { agentControlIconSize } from "@/components/ui/styles.stylex";
 import { cn } from "@/lib/utils";
 import { useAppStore } from "@/stores/app";
 import {
@@ -57,6 +58,7 @@ interface AgentResourcePickerProps {
   workspaceName: string;
   projectName?: string;
   selectedProjectName?: string;
+  requireProjectForDatabases?: boolean;
   hasSelectedReference: boolean;
   onSelectProject: (project: Project) => void;
   onSelectDatabase: (database: Database) => void;
@@ -124,6 +126,7 @@ export function AgentResourcePicker({
   workspaceName,
   projectName,
   selectedProjectName,
+  requireProjectForDatabases = false,
   hasSelectedReference,
   onSelectProject,
   onSelectDatabase,
@@ -190,7 +193,7 @@ export function AgentResourcePicker({
       : false
   );
   const canSearchDatabases = useAppStore((state) => {
-    if (!databaseProjectName) return true;
+    if (!databaseProjectName) return !requireProjectForDatabases;
     if (canSearchWorkspaceDatabases) return true;
     if (
       !state.projectPoliciesByName[databaseProjectName] ||
@@ -665,11 +668,17 @@ export function AgentResourcePicker({
                     }}
                     onClick={() => showView("projects")}
                   >
-                    <FolderKanban className="size-4 shrink-0" />
+                    <FolderKanban
+                      size={agentControlIconSize.compactLabel}
+                      className="shrink-0"
+                    />
                     <span className="min-w-0 flex-1 truncate">
                       {t("agent.resource-picker.projects")}
                     </span>
-                    <ChevronRight className="size-4 shrink-0" />
+                    <ChevronRight
+                      size={agentControlIconSize.compactLabel}
+                      className="shrink-0"
+                    />
                   </Button>
                 )}
                 {showDatabaseCategory && (
@@ -695,11 +704,17 @@ export function AgentResourcePicker({
                     }}
                     onClick={() => showView("databases")}
                   >
-                    <DatabaseIcon className="size-4 shrink-0" />
+                    <DatabaseIcon
+                      size={agentControlIconSize.compactLabel}
+                      className="shrink-0"
+                    />
                     <span className="min-w-0 flex-1 truncate">
                       {t("agent.resource-picker.databases")}
                     </span>
-                    <ChevronRight className="size-4 shrink-0" />
+                    <ChevronRight
+                      size={agentControlIconSize.compactLabel}
+                      className="shrink-0"
+                    />
                   </Button>
                 )}
                 {issueParent && (
@@ -731,11 +746,17 @@ export function AgentResourcePicker({
                     }}
                     onClick={() => showView("issues")}
                   >
-                    <CircleDot className="size-4 shrink-0" />
+                    <CircleDot
+                      size={agentControlIconSize.compactLabel}
+                      className="shrink-0"
+                    />
                     <span className="min-w-0 flex-1 truncate">
                       {t("agent.resource-picker.issues")}
                     </span>
-                    <ChevronRight className="size-4 shrink-0" />
+                    <ChevronRight
+                      size={agentControlIconSize.compactLabel}
+                      className="shrink-0"
+                    />
                   </Button>
                 )}
                 {showPlanCategory && (
@@ -763,11 +784,17 @@ export function AgentResourcePicker({
                     }}
                     onClick={() => showView("plans")}
                   >
-                    <ClipboardList className="size-4 shrink-0" />
+                    <ClipboardList
+                      size={agentControlIconSize.compactLabel}
+                      className="shrink-0"
+                    />
                     <span className="min-w-0 flex-1 truncate">
                       {t("agent.resource-picker.plans")}
                     </span>
-                    <ChevronRight className="size-4 shrink-0" />
+                    <ChevronRight
+                      size={agentControlIconSize.compactLabel}
+                      className="shrink-0"
+                    />
                   </Button>
                 )}
               </div>
@@ -779,7 +806,7 @@ export function AgentResourcePicker({
                   className="h-auto w-fit gap-1 px-2 py-1 text-control-light"
                   onClick={goBack}
                 >
-                  <ArrowLeft className="size-4" />
+                  <ArrowLeft size={agentControlIconSize.compactLabel} />
                   {t("common.back")}
                 </Button>
                 <SearchInput
@@ -843,7 +870,10 @@ export function AgentResourcePicker({
                         onKeyDown={(event) => handleResultKeyDown(event, index)}
                         onClick={() => selectProject(project)}
                       >
-                        <FolderKanban className="size-4 shrink-0" />
+                        <FolderKanban
+                          size={agentControlIconSize.compactLabel}
+                          className="shrink-0"
+                        />
                         <span className="flex min-w-0 flex-1 flex-col">
                           <span className="truncate">
                             {project.title || project.name}
@@ -935,7 +965,10 @@ export function AgentResourcePicker({
                         onKeyDown={(event) => handleResultKeyDown(event, index)}
                         onClick={() => selectPlan(plan)}
                       >
-                        <ClipboardList className="size-4 shrink-0" />
+                        <ClipboardList
+                          size={agentControlIconSize.compactLabel}
+                          className="shrink-0"
+                        />
                         <span className="min-w-0 flex-1 truncate">
                           {plan.title || t("common.untitled")}
                         </span>
@@ -1005,7 +1038,8 @@ export function AgentResourcePicker({
                     >
                       {status === "loading-more" && (
                         <LoaderCircle
-                          className="size-4 animate-spin"
+                          size={agentControlIconSize.compactLabel}
+                          className="animate-spin"
                           aria-hidden
                         />
                       )}

@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	omnianalysis "github.com/bytebase/omni/analysis"
 	celast "github.com/google/cel-go/common/ast"
 	celoperators "github.com/google/cel-go/common/operators"
 	celoverloads "github.com/google/cel-go/common/overloads"
@@ -15,6 +16,7 @@ import (
 	"google.golang.org/protobuf/proto"
 
 	"github.com/bytebase/bytebase/backend/common"
+	"github.com/bytebase/bytebase/backend/common/engines"
 	storepb "github.com/bytebase/bytebase/backend/generated-go/store"
 	v1pb "github.com/bytebase/bytebase/backend/generated-go/v1"
 	"github.com/bytebase/bytebase/backend/store/qb"
@@ -265,7 +267,7 @@ func (s *Store) ListInstances(ctx context.Context, find *FindInstanceMessage) ([
 // CreateInstance creates an instance and optionally enforces workspace limits.
 // Existing unlimited callers still serialize with quota-enforced writes.
 func (s *Store) CreateInstance(ctx context.Context, instanceCreate *InstanceMessage, limits ...*InstanceLimits) (*InstanceMessage, error) {
-	if err := validateInstanceDataSources(instanceCreate.Metadata); err != nil {
+	if err := ValidateDataSources(instanceCreate.Metadata.GetDataSources()); err != nil {
 		return nil, err
 	}
 
@@ -383,15 +385,17 @@ func (s *Store) UpdateInstance(ctx context.Context, patch *UpdateInstanceMessage
 
 	if v := patch.SyncMetadata; v != nil {
 		metadata, err := protojson.Marshal(&storepb.Instance{
-			Version:                  v.Version,
-			LastSyncTime:             v.LastSyncTime,
-			MysqlLowerCaseTableNames: v.MysqlLowerCaseTableNames,
-			Roles:                    v.Roles,
+			Version:                    v.Version,
+			LastSyncTime:               v.LastSyncTime,
+			MysqlLowerCaseTableNames:   v.MysqlLowerCaseTableNames,
+			CaseSensitiveDatabaseNames: v.CaseSensitiveDatabaseNames,
+			MysqlForeignKeyChecks:      v.MysqlForeignKeyChecks,
+			Roles:                      v.Roles,
 		})
 		if err != nil {
 			return nil, err
 		}
-		set.Comma("metadata = (metadata - 'version' - 'lastSyncTime' - 'mysqlLowerCaseTableNames' - 'roles') || ?::jsonb", metadata)
+		set.Comma("metadata = (metadata - 'version' - 'lastSyncTime' - 'mysqlLowerCaseTableNames' - 'caseSensitiveDatabaseNames' - 'mysqlForeignKeyChecks' - 'roles') || ?::jsonb", metadata)
 	}
 
 	if set.Len() == 0 {
@@ -699,25 +703,16 @@ func ValidateDataSources(dataSources []*storepb.DataSource) error {
 	return nil
 }
 
-func validateInstanceDataSources(metadata *storepb.Instance) error {
-	return ValidateDataSources(metadata.GetDataSources())
+// IsObjectCaseSensitive returns whether the instance compares database, schema,
+// table and view names as written.
+func IsObjectCaseSensitive(instance *InstanceMessage) bool {
+	return omnianalysis.ObjectNamesCaseSensitive(engines.Kind(instance.Metadata.GetEngine()), instance.Metadata.GetMysqlLowerCaseTableNames())
 }
 
-// IsObjectCaseSensitive returns true if the engine ignores database and table case sensitive.
-func IsObjectCaseSensitive(instance *InstanceMessage) bool {
-	switch instance.Metadata.GetEngine() {
-	case storepb.Engine_TIDB:
-		return false
-	case storepb.Engine_MYSQL, storepb.Engine_MARIADB, storepb.Engine_OCEANBASE:
-		return instance.Metadata == nil || instance.Metadata.MysqlLowerCaseTableNames == 0
-	case storepb.Engine_MSSQL:
-		// In fact, SQL Server is possible to create a case-sensitive database and case-insensitive database on one instance.
-		// https://www.webucator.com/article/how-to-check-case-sensitivity-in-sql-server/
-		// But by default, SQL Server is case-insensitive.
-		return false
-	default:
-		return true
-	}
+// IsDatabaseNameCaseSensitive returns whether the instance compares database
+// names as written.
+func IsDatabaseNameCaseSensitive(instance *InstanceMessage) bool {
+	return IsObjectCaseSensitive(instance) || instance.Metadata.GetCaseSensitiveDatabaseNames()
 }
 
 func (s *Store) obfuscateInstance(ctx context.Context, instance *storepb.Instance) (*storepb.Instance, error) {

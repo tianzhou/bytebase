@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { create } from "@bufbuild/protobuf";
 import { Code, ConnectError } from "@connectrpc/connect";
-import { beforeEach, describe, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, test, vi } from "vitest";
 import type { AppRouterInstance } from "@/app/router";
 import i18n from "@/lib/i18n";
 import { useAppStore } from "@/stores/app";
@@ -18,6 +18,7 @@ import {
   State,
 } from "@/types/proto-es/v1/common_pb";
 import { DatabaseSchema$ } from "@/types/proto-es/v1/database_service_pb";
+import { IamPolicySchema } from "@/types/proto-es/v1/iam_policy_pb";
 import {
   ApprovalFlowSchema,
   ApprovalTemplateSchema,
@@ -26,14 +27,259 @@ import {
 } from "@/types/proto-es/v1/issue_service_pb";
 import { PolicySchema } from "@/types/proto-es/v1/org_policy_service_pb";
 import {
+  AlgorithmSchema,
+  WorkspaceApprovalSetting_Rule_Source as ApprovalSource,
+} from "@/types/proto-es/v1/setting_service_pb";
+import {
   PlanType,
   SubscriptionSchema,
 } from "@/types/proto-es/v1/subscription_service_pb";
+import { UserSchema } from "@/types/proto-es/v1/user_service_pb";
+import { WorkspaceSchema } from "@/types/proto-es/v1/workspace_service_pb";
 import type { MaskingRuleEditorSnapshot } from "../maskingRuleDraftTarget";
 import { MaskingRuleTargetClarificationError } from "../maskingRuleTarget";
 import { getHistoricalMaskingDatabase } from "../outboundHistory";
 import { getMaskingSkillGuidance } from "../skills";
-import type { AgentMessage } from "../types";
+import type { AgentMessage, Message } from "../types";
+
+describe("SQL execution evidence analysis", () => {
+  test("keeps metadata reads and completion markers but excludes page and draft mutations", () => {
+    const definitions = getToolDefinitions({
+      sqlExecutionReview: {
+        database: "instances/sample/databases/main",
+        project: "projects/sample",
+      },
+      enableSqlEditorBlocks: true,
+    });
+    const names = definitions.map((tool) => tool.name);
+    expect(names).toContain("search_api");
+    expect(names).toContain("call_api");
+    expect(names).toContain("done");
+    expect(names).not.toContain("dom_action");
+    expect(names).not.toContain("navigate");
+    expect(names).not.toContain("prepare_access_grant_draft");
+    expect(
+      JSON.stringify(definitions.find((tool) => tool.name === "done"))
+    ).toContain("sql-editor-block");
+  });
+
+  test.each([
+    [
+      "SQLService/Query",
+      { name: "instances/sample/databases/main", statement: "SELECT 1" },
+    ],
+    [
+      "SQLService/Export",
+      { name: "instances/sample/databases/main", statement: "SELECT 1" },
+    ],
+    ["SettingService/GetSetting", { name: "settings/WORKSPACE_PROFILE" }],
+    [
+      "SavedQueryService/CreateSavedQuery",
+      {
+        parent: "projects/sample",
+        savedQuery: { title: "Changed", content: "SELECT 1" },
+      },
+    ],
+  ])("rejects %s before permission or dispatch", async (operationId, body) => {
+    mockDispatch.mockClear();
+    const execute = createToolExecutor({} as AppRouterInstance, {
+      sqlExecutionReview: {
+        database: "instances/sample/databases/main",
+        project: "projects/sample",
+      },
+      context: "projects/sample",
+    });
+    const result = await execute(
+      "call_api",
+      { operationId, body },
+      "analysis-call"
+    );
+    expect(result).toMatchObject({
+      kind: "tool_result",
+      result: expect.stringContaining("Execution analysis is review-only"),
+    });
+    expect(mockDispatch).not.toHaveBeenCalled();
+  });
+
+  test("allows a schema read without permitting query execution", async () => {
+    mockDispatch.mockClear();
+    const execute = createToolExecutor({} as AppRouterInstance, {
+      sqlExecutionReview: {
+        database: "instances/sample/databases/main",
+        project: "projects/sample",
+      },
+      context: "projects/sample",
+    });
+    expect(
+      await execute(
+        "call_api",
+        {
+          operationId: "DatabaseService/GetDatabaseSchema",
+          body: { name: "instances/sample/databases/main/schema" },
+        },
+        "schema"
+      )
+    ).toMatchObject({ kind: "tool_result", result: "call_api" });
+    expect(mockDispatch).toHaveBeenCalledOnce();
+  });
+
+  test("rejects schema reads for a different database", async () => {
+    mockDispatch.mockClear();
+    const execute = createToolExecutor({} as AppRouterInstance, {
+      sqlExecutionReview: {
+        database: "instances/sample/databases/main",
+        project: "projects/sample",
+      },
+    });
+    expect(
+      await execute(
+        "call_api",
+        {
+          operationId: "DatabaseService/GetDatabaseSchema",
+          body: { name: "instances/sample/databases/other/schema" },
+        },
+        "other-schema"
+      )
+    ).toMatchObject({
+      result: expect.stringContaining("Execution analysis is review-only"),
+    });
+    expect(mockDispatch).not.toHaveBeenCalled();
+  });
+});
+
+describe("approval reviewer lookup policy", () => {
+  test.each([undefined, "projects/referenced"])(
+    "keeps captured-flow lookups read-only with Project %s",
+    (referencedProject) => {
+      const names = getToolDefinitions({
+        approvalReviewerLookup: true,
+        approvalReviewerFlow: {
+          source: ApprovalSource.REQUEST_ACCESS,
+          title: "Captured reviewers",
+          roles: ["roles/projectOwner"],
+        },
+        referencedProject,
+        runMode: "read-only",
+      }).map((tool) => tool.name);
+      expect(names).toEqual([
+        "get_approval_overview",
+        "get_approval_reviewers",
+        "get_project_overview",
+        "get_skill",
+        "ask_user",
+        "done",
+      ]);
+    }
+  );
+  test.each([undefined, "projects/sample"])(
+    "exposes only reviewer reads with Project reference %s",
+    (referencedProject) => {
+      const names = getToolDefinitions({
+        approvalReviewerLookup: true,
+        referencedProject,
+        runMode: "default",
+      }).map((tool) => tool.name);
+      expect(names).toEqual([
+        "get_approval_overview",
+        "get_approval_reviewers",
+        "get_project_overview",
+        "get_skill",
+        "ask_user",
+        "done",
+      ]);
+    }
+  );
+
+  test.each([
+    "call_api",
+    "search_api",
+    "navigate",
+    "dom_action",
+    "get_page_state",
+    "prepare_approval_rule_draft",
+    "prepare_masking_rule_draft",
+  ])("rejects %s even when a Project is referenced", async (name) => {
+    const execute = createToolExecutor({} as AppRouterInstance, {
+      approvalReviewerLookup: true,
+      referencedProject: "projects/sample",
+      runMode: "default",
+    });
+    expect(await execute(name, {}, "blocked")).toMatchObject({
+      kind: "tool_result",
+      result: expect.stringContaining("read-only approval reviewer lookup"),
+    });
+  });
+
+  test("does not restrict ordinary referenced-resource API discovery", () => {
+    const names = getToolDefinitions({
+      referencedProject: "projects/sample",
+      runMode: "read-only",
+    }).map((tool) => tool.name);
+    expect(names).toContain("search_api");
+    expect(names).toContain("call_api");
+  });
+
+  test("saved-rule lookups cannot inspect an open form", async () => {
+    const execute = createToolExecutor({} as AppRouterInstance, {
+      approvalReviewerLookup: true,
+      runMode: "read-only",
+    });
+    expect(
+      await execute("get_approval_rule_draft", {}, "saved-only")
+    ).toMatchObject({
+      result: expect.stringContaining("read-only approval reviewer lookup"),
+    });
+    expect(approvalDraftApi.snapshot).not.toHaveBeenCalled();
+  });
+
+  test.each([false, true])(
+    "keeps completion explanatory without navigation or draft actions for captured flow %s",
+    async (bound) => {
+      const execute = createToolExecutor({} as AppRouterInstance, {
+        approvalReviewerLookup: true,
+        ...(bound
+          ? {
+              approvalReviewerFlow: {
+                source: ApprovalSource.REQUEST_ACCESS,
+                title: "Captured reviewers",
+                roles: ["roles/projectOwner"],
+              },
+            }
+          : {}),
+      });
+      expect(
+        await execute(
+          "done",
+          {
+            text: "These are visible role holders, not guaranteed approvers.",
+            success: true,
+            handoff: {
+              kind: "review-project-issues",
+              project: "projects/sample",
+            },
+            actions: [
+              {
+                kind: "open",
+                target: {
+                  kind: "review-project-issues",
+                  project: "projects/sample",
+                },
+              },
+              { kind: "draft-approval-rule", draftId: "invented" },
+              { kind: "continue", prompt: "Why these people?" },
+            ],
+          },
+          "complete"
+        )
+      ).toEqual({
+        kind: "done",
+        text: "These are visible role holders, not guaranteed approvers.",
+        success: true,
+        actions: [{ kind: "continue", prompt: "Why these people?" }],
+      });
+    }
+  );
+});
 
 describe.each(["ask_masking_rule_scope", "ask_masking_exemption_scope"])(
   "%s historical query candidates",
@@ -320,6 +566,14 @@ describe("progressive masking tool definitions", () => {
 });
 
 const projectApi = vi.hoisted(() => ({ getProject: vi.fn() }));
+const reviewerApi = vi.hoisted(() => ({
+  projectPolicy: vi.fn(),
+  workspacePolicy: vi.fn(),
+  group: vi.fn(),
+  user: vi.fn(),
+  serviceAccount: vi.fn(),
+  workloadIdentity: vi.fn(),
+}));
 const issueApi = vi.hoisted(() => ({ getIssue: vi.fn() }));
 const planApi = vi.hoisted(() => ({ getPlan: vi.fn() }));
 const databaseApi = vi.hoisted(() => ({ getDatabase: vi.fn() }));
@@ -362,6 +616,17 @@ const maskingDraftApi = vi.hoisted(() => ({
   ),
 }));
 
+const approvalDraftApi = vi.hoisted(() => ({
+  prepare: vi.fn(),
+  snapshot: vi.fn<() => Promise<unknown>>(async () => undefined),
+}));
+vi.mock("../approvalRuleDraft", () => ({
+  prepareApprovalRuleDraft: approvalDraftApi.prepare,
+}));
+vi.mock("../approvalRuleDraftTarget", () => ({
+  getApprovalRuleEditorSnapshot: approvalDraftApi.snapshot,
+}));
+
 vi.mock("../maskingRuleDraft", () => ({
   prepareMaskingRuleDraft: maskingDraftApi.prepare,
   prepareMaskingRuleDrafts: maskingDraftApi.prepareMany,
@@ -377,7 +642,19 @@ vi.mock("../maskingRuleDraftTarget", () => ({
 }));
 
 vi.mock("@/api", () => ({
-  projectServiceClientConnect: { getProject: projectApi.getProject },
+  projectServiceClientConnect: {
+    getProject: projectApi.getProject,
+    getIamPolicy: reviewerApi.projectPolicy,
+  },
+  workspaceServiceClientConnect: { getIamPolicy: reviewerApi.workspacePolicy },
+  groupServiceClientConnect: { getGroup: reviewerApi.group },
+  userServiceClientConnect: { getUser: reviewerApi.user },
+  serviceAccountServiceClientConnect: {
+    getServiceAccount: reviewerApi.serviceAccount,
+  },
+  workloadIdentityServiceClientConnect: {
+    getWorkloadIdentity: reviewerApi.workloadIdentity,
+  },
   issueServiceClientConnect: { getIssue: issueApi.getIssue },
   planServiceClientConnect: { getPlan: planApi.getPlan },
   databaseServiceClientConnect: { getDatabase: databaseApi.getDatabase },
@@ -414,7 +691,8 @@ vi.mock("./instanceOverview", () => ({
   createInstanceOverviewTool: instanceOverviewApi.create,
   resolveInstanceNameFromPagePath: instanceOverviewApi.resolveName,
 }));
-vi.mock("./maskingOverview", () => ({
+vi.mock("./maskingOverview", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./maskingOverview")>()),
   createMaskingOverviewTool: maskingOverviewApi.create,
 }));
 vi.mock("./domAction", () => ({
@@ -440,6 +718,16 @@ vi.mock("./projectOverview", () => ({
 vi.mock("./projectGovernanceOverview", () => ({
   createProjectGovernanceOverviewTool: vi.fn(() =>
     vi.fn(async () => "project_governance_overview")
+  ),
+}));
+vi.mock("./approvalOverview", () => ({
+  createApprovalOverviewTool: vi.fn(() =>
+    vi.fn(async () => "approval_overview")
+  ),
+}));
+vi.mock("./approvalReviewers", () => ({
+  createApprovalReviewersTool: vi.fn(() =>
+    vi.fn(async () => "approval_reviewers")
   ),
 }));
 vi.mock("./issueOverview", () => ({
@@ -474,6 +762,1227 @@ vi.mock("./searchApi", async (importOriginal) => ({
 }));
 
 import { createToolExecutor, getToolDefinitions } from ".";
+import { createApprovalOverviewTool } from "./approvalOverview";
+import { createApprovalReviewersTool } from "./approvalReviewers";
+
+describe("approval configuration explanations", () => {
+  const approvalScope = {
+    workspaceName: "workspaces/example",
+    userEmail: "member@example.com",
+  };
+  let restoreOwner: () => void;
+  beforeEach(() => {
+    approvalDraftApi.prepare.mockReset();
+    approvalDraftApi.snapshot.mockReset().mockResolvedValue(undefined);
+    const { workspace, currentUser, workspaceResourceName } =
+      useAppStore.getState();
+    restoreOwner = () =>
+      useAppStore.setState({ workspace, currentUser, workspaceResourceName });
+    useAppStore.setState({
+      workspace: create(WorkspaceSchema, { name: approvalScope.workspaceName }),
+      currentUser: create(UserSchema, {
+        name: "users/member@example.com",
+        email: approvalScope.userEmail,
+        workspace: approvalScope.workspaceName,
+        state: State.ACTIVE,
+      }),
+    });
+  });
+  afterEach(() => restoreOwner());
+
+  test("offers new-rule preparation only in unrestricted non-diagnostic turns", () => {
+    const defaults = getToolDefinitions().map((tool) => tool.name);
+    expect(defaults).toContain("get_approval_rule_draft");
+    expect(defaults).toContain("prepare_approval_rule_draft");
+    for (const options of [
+      { runMode: "read-only" as const },
+      { referencedProject: "projects/example" },
+      { capability: { invalid: true } as never },
+    ]) {
+      expect(
+        getToolDefinitions(options).map((tool) => tool.name)
+      ).not.toContain("prepare_approval_rule_draft");
+    }
+  });
+
+  test("approval preparation derives metadata instead of collecting it as policy intent", () => {
+    const tool = getToolDefinitions().find(
+      (candidate) => candidate.name === "prepare_approval_rule_draft"
+    )!;
+    expect(tool.description).toContain("derive a concise editable title");
+    expect(tool.description).toContain("one missing policy decision at a time");
+    expect(tool.description).toContain("noApprovalRequired must be explicit");
+    expect(tool.parametersSchema.required ?? []).toEqual([]);
+    expect(tool.description).toContain("omit unchanged fields");
+    expect(tool.description).toContain("existing rule in place");
+  });
+
+  test("prepares a partial existing-rule refinement without appending or exposing its target", async () => {
+    const snapshot = {
+      sessionId: "existing-editor",
+      revision: "unchanged",
+      mode: "edit",
+      source: ApprovalSource.CHANGE_DATABASE,
+      title: "Production approval",
+      description: "Keep this description",
+      condition: { type: "ConditionGroup", operator: "_&&_", args: [] },
+      conditionComplete: true,
+      roles: ["roles/projectOwner"],
+      noApprovalRequired: false,
+      savedRule: { index: 2, baselineHash: "a".repeat(64) },
+    };
+    approvalDraftApi.snapshot.mockResolvedValue(snapshot);
+    approvalDraftApi.prepare.mockResolvedValue({
+      draftId: "refinement",
+      draft: {
+        ...snapshot,
+        condition: "true",
+        conditionExpr: snapshot.condition,
+        roles: ["roles/workspaceDBA", "roles/projectOwner"],
+        baseline: "private saved policy",
+        ruleIndex: 2,
+      },
+    });
+    const context = {
+      workspaceName: approvalScope.workspaceName,
+      userName: "users/member@example.com",
+      chatId: "approval-chat",
+    };
+    const execute = createToolExecutor({} as AppRouterInstance, {
+      ...context,
+      context: context.workspaceName,
+      approvalScope,
+    });
+    const read = await execute("get_approval_rule_draft", {}, "read-existing");
+    if (read.kind !== "tool_result") throw new Error("Expected editor read");
+    expect(JSON.parse(read.result)).toMatchObject({
+      reviewOnly: false,
+      draft: snapshot,
+    });
+    const patch = { roles: ["roles/workspaceDBA", "roles/projectOwner"] };
+    const result = await execute(
+      "prepare_approval_rule_draft",
+      patch,
+      "refine"
+    );
+    expect(approvalDraftApi.prepare).toHaveBeenLastCalledWith(patch, context, {
+      requireSourceMatch: true,
+      source: snapshot,
+    });
+    if (result.kind !== "tool_result") throw new Error("Expected proposal");
+    const output = JSON.parse(result.result);
+    expect(output).toMatchObject({
+      draftId: "refinement",
+      persisted: false,
+      placement: "replace",
+    });
+    expect(output.draft).not.toHaveProperty("ruleIndex");
+    expect(output.draft).not.toHaveProperty("baseline");
+    expect(output.draft).not.toHaveProperty("conditionExpr");
+  });
+
+  test("binds preparation to the last inspected editor and hides its private baseline", async () => {
+    const snapshot = {
+      sessionId: "editor-1",
+      revision: "first",
+      mode: "create",
+      source: 5,
+      title: "Current local form",
+      roles: ["roles/projectOwner"],
+    };
+    approvalDraftApi.snapshot.mockResolvedValue(snapshot);
+    approvalDraftApi.prepare.mockResolvedValue({
+      draftId: "approval-draft-1",
+      draft: {
+        title: "Review unmasked requests",
+        description: "",
+        condition: "request.unmask == true",
+        conditionExpr: { private: "parsed" },
+        source: 5,
+        roles: ["roles/projectOwner"],
+        noApprovalRequired: false,
+        baseline: "private canonical setting",
+      },
+    });
+    const context = {
+      workspaceName: approvalScope.workspaceName,
+      userName: "users/member@example.com",
+      chatId: "approval-chat",
+    };
+    const execute = createToolExecutor({} as AppRouterInstance, {
+      ...context,
+      context: approvalScope.workspaceName,
+      approvalScope,
+    });
+    expect(
+      await execute("get_approval_rule_draft", {}, "read-local")
+    ).toMatchObject({ result: expect.stringContaining("Current local form") });
+    const proposal = { title: "Review unmasked requests" };
+    const result = await execute(
+      "prepare_approval_rule_draft",
+      proposal,
+      "prepare"
+    );
+    expect(approvalDraftApi.prepare).toHaveBeenLastCalledWith(
+      proposal,
+      context,
+      {
+        requireSourceMatch: true,
+        source: snapshot,
+      }
+    );
+    expect(result).toMatchObject({
+      result: expect.stringContaining("approval-draft-1"),
+    });
+    if (result.kind !== "tool_result") throw new Error("Expected draft result");
+    const output = JSON.parse(result.result);
+    expect(output.draft).not.toHaveProperty("baseline");
+    expect(output.draft).not.toHaveProperty("conditionExpr");
+    expect(output).toMatchObject({ persisted: false, placement: "append" });
+  });
+
+  test("retains the inspected approval editor across two clarification executors", async () => {
+    const context = {
+      workspaceName: approvalScope.workspaceName,
+      userName: "users/member@example.com",
+      chatId: "approval-chat",
+    };
+    const snapshot = {
+      sessionId: "editor-clarification",
+      revision: "unchanged",
+      chatId: context.chatId,
+      mode: "create",
+      source: ApprovalSource.CHANGE_DATABASE,
+      title: "",
+      description: "",
+      condition: { type: "ConditionGroup", operator: "_&&_", args: [] },
+      conditionComplete: false,
+      roles: [],
+      noApprovalRequired: false,
+    };
+    approvalDraftApi.snapshot.mockResolvedValue(snapshot);
+    const options = {
+      ...context,
+      context: context.workspaceName,
+      runId: "same-logical-run",
+      approvalScope,
+    };
+    const first = createToolExecutor({} as AppRouterInstance, options);
+    const read = await first("get_approval_rule_draft", {}, "initial-read");
+    if (read.kind !== "tool_result") throw new Error("Expected editor read");
+    const history: Message[] = [
+      { role: "user", content: "Help configure approval." },
+      {
+        role: "assistant",
+        toolCalls: [
+          {
+            id: "initial-read",
+            name: "get_approval_rule_draft",
+            arguments: "{}",
+          },
+        ],
+      },
+      { role: "tool", toolCallId: "initial-read", content: read.result },
+    ];
+    for (const [id, prompt, answer] of [
+      ["scope", "Which Database Changes?", "All Database Changes"],
+      ["reviewers", "Who should review?", "Project Owner"],
+    ]) {
+      const resumed = createToolExecutor({} as AppRouterInstance, {
+        ...options,
+        approvalRuleDraftHistory: history,
+      });
+      const args = { kind: "input", prompt };
+      const asked = await resumed("ask_user", args, id);
+      expect(asked.kind).toBe("ask_user");
+      history.push(
+        {
+          role: "assistant",
+          toolCalls: [
+            { id, name: "ask_user", arguments: JSON.stringify(args) },
+          ],
+        },
+        {
+          role: "tool",
+          toolCallId: id,
+          content: JSON.stringify({ kind: "input", answer }),
+        }
+      );
+    }
+    approvalDraftApi.prepare.mockResolvedValue({
+      draftId: "after-clarifications",
+      draft: {},
+    });
+    const resumed = createToolExecutor({} as AppRouterInstance, {
+      ...options,
+      approvalRuleDraftHistory: history,
+    });
+    await resumed(
+      "prepare_approval_rule_draft",
+      { title: "Owner review" },
+      "prepare"
+    );
+    expect(approvalDraftApi.prepare).toHaveBeenLastCalledWith(
+      { title: "Owner review" },
+      context,
+      { requireSourceMatch: true, source: snapshot }
+    );
+    expect(approvalDraftApi.snapshot).toHaveBeenCalledOnce();
+  });
+
+  test.each(["stale-owner", "background", "project-bound", "read-only"])(
+    "does not prepare an approval rule for %s",
+    async (reason) => {
+      approvalDraftApi.prepare.mockClear();
+      const execute = createToolExecutor({} as AppRouterInstance, {
+        context:
+          reason === "project-bound"
+            ? "projects/example"
+            : approvalScope.workspaceName,
+        workspaceName: approvalScope.workspaceName,
+        userName: "users/member@example.com",
+        chatId: "approval-chat",
+        approvalScope: reason === "stale-owner" ? undefined : approvalScope,
+        canUseCurrentPage: () => reason !== "background",
+        runMode: reason === "read-only" ? "read-only" : "default",
+      });
+      const result = await execute(
+        "prepare_approval_rule_draft",
+        {},
+        "blocked"
+      );
+      expect(approvalDraftApi.prepare).not.toHaveBeenCalled();
+      expect(result).toMatchObject({
+        result: expect.stringContaining("error"),
+      });
+    }
+  );
+
+  test.each([undefined, "", "projects/-", "workspaces/other", "unbound"])(
+    "requires a positive current Workspace binding before preparation: %j",
+    async (binding) => {
+      const execute = createToolExecutor({} as AppRouterInstance, {
+        context: binding,
+        workspaceName: approvalScope.workspaceName,
+        userName: "users/member@example.com",
+        chatId: "approval-chat",
+        approvalScope,
+      });
+      const result = await execute(
+        "prepare_approval_rule_draft",
+        {},
+        "unbound"
+      );
+      expect(approvalDraftApi.prepare).not.toHaveBeenCalled();
+      expect(result).toMatchObject({
+        result: expect.stringContaining("Workspace chat"),
+      });
+    }
+  );
+
+  test("discards approval preparation results after the current page changes", async () => {
+    let current = true;
+    approvalDraftApi.snapshot.mockResolvedValue(undefined);
+    approvalDraftApi.prepare.mockImplementationOnce(async () => {
+      current = false;
+      return { draftId: "stale-draft", draft: {} };
+    });
+    const execute = createToolExecutor({} as AppRouterInstance, {
+      context: approvalScope.workspaceName,
+      workspaceName: approvalScope.workspaceName,
+      userName: "users/member@example.com",
+      chatId: "approval-chat",
+      approvalScope,
+      canUseCurrentPage: () => current,
+    });
+    const result = await execute("prepare_approval_rule_draft", {}, "stale");
+    expect(result).toMatchObject({
+      result: expect.stringContaining("not selected"),
+    });
+    if (result.kind !== "tool_result") throw new Error("Expected stale result");
+    expect(result.result).not.toContain("stale-draft");
+  });
+
+  test("reports an unreadable active approval editor without treating it as closed", async () => {
+    approvalDraftApi.snapshot.mockRejectedValueOnce(
+      new Error("The active approval editor is unavailable.")
+    );
+    const execute = createToolExecutor({} as AppRouterInstance, {
+      context: approvalScope.workspaceName,
+      workspaceName: approvalScope.workspaceName,
+      userName: "users/member@example.com",
+      chatId: "approval-chat",
+      approvalScope,
+    });
+    const result = await execute("get_approval_rule_draft", {}, "unreadable");
+    expect(result).toMatchObject({ result: expect.stringContaining("error") });
+    expect(approvalDraftApi.prepare).not.toHaveBeenCalled();
+  });
+
+  test("offers read-only configuration and membership tools without preparation or mutation tools", () => {
+    const names = getToolDefinitions({ runMode: "read-only" }).map(
+      (tool) => tool.name
+    );
+    expect(names).toContain("get_approval_overview");
+    expect(names).toContain("get_approval_reviewers");
+    expect(
+      names.some((name) => /^(prepare|apply|save)_approval/.test(name))
+    ).toBe(false);
+    const reviewers = getToolDefinitions().find(
+      (tool) => tool.name === "get_approval_reviewers"
+    )!;
+    expect(reviewers.parametersSchema).toMatchObject({
+      required: ["role"],
+      additionalProperties: false,
+    });
+    expect(reviewers.parametersSchema.properties).not.toHaveProperty("project");
+  });
+
+  test("advertises static health checks through the existing read-only overview", () => {
+    const overview = getToolDefinitions({ runMode: "read-only" }).find(
+      (tool) => tool.name === "get_approval_overview"
+    )!;
+    expect(overview.description).toContain("configuration health");
+    expect(overview.description).toContain("exact duplicate conditions");
+    expect(overview.description).toContain("same request type");
+    expect(overview.description).toContain("bb.settings.get");
+    expect(overview.description).toContain("No Project selection");
+  });
+
+  test("reads configuration health without write or reviewer permissions or Project intake", async () => {
+    const hasWorkspacePermission =
+      useAppStore.getState().hasWorkspacePermission;
+    const health = JSON.stringify({
+      policy: {
+        status: "available",
+        healthCheck: { checkedRules: 0, partial: false, findings: [] },
+      },
+    });
+    vi.mocked(createApprovalOverviewTool).mockReturnValueOnce(
+      vi.fn(async () => health)
+    );
+    useAppStore.setState({
+      hasWorkspacePermission: (permission) => permission === "bb.settings.get",
+    });
+    try {
+      const execute = createToolExecutor({} as AppRouterInstance, {
+        context: approvalScope.workspaceName,
+        workspaceName: approvalScope.workspaceName,
+        userName: "users/member@example.com",
+        chatId: "approval-health",
+        approvalScope,
+        runMode: "read-only",
+      });
+      expect(
+        await execute("get_approval_overview", {}, "health")
+      ).toMatchObject({
+        result: health,
+      });
+      expect(createApprovalOverviewTool).toHaveBeenLastCalledWith({
+        projectName: undefined,
+        isCurrent: expect.any(Function),
+      });
+      expect(approvalDraftApi.snapshot).not.toHaveBeenCalled();
+      expect(approvalDraftApi.prepare).not.toHaveBeenCalled();
+      expect(projectApi.getProject).not.toHaveBeenCalled();
+    } finally {
+      useAppStore.setState({ hasWorkspacePermission });
+    }
+  });
+
+  test("reviewer guidance accepts verified typed Projects without allowing tool-level retargeting", () => {
+    const reviewers = getToolDefinitions().find(
+      (tool) => tool.name === "get_approval_reviewers"
+    )!;
+    expect(reviewers.description).toContain("verified typed Project ID");
+    expect(reviewers.description).toContain("projects/<id>");
+    expect(reviewers.description).toContain("direct GetProject");
+    expect(reviewers.description).toContain(
+      "this tool cannot select a different Project"
+    );
+    expect(reviewers.parametersSchema.properties).not.toHaveProperty("project");
+  });
+
+  test("does not add workspace configuration tools to diagnostic chats", () => {
+    const names = getToolDefinitions({
+      capability: { invalid: true } as never,
+    }).map((tool) => tool.name);
+    expect(names).not.toContain("get_approval_overview");
+    expect(names).not.toContain("get_approval_reviewers");
+  });
+
+  test("uses only the bound Project and Workspace for reviewer reads", async () => {
+    const isCurrent = () => true;
+    const execute = createToolExecutor({} as AppRouterInstance, {
+      context: "projects/example",
+      workspaceName: "workspaces/example",
+      approvalScope,
+      isApiScopeCurrent: isCurrent,
+    });
+    expect(
+      await execute("get_approval_overview", {}, "approval-policy")
+    ).toMatchObject({ result: "approval_overview" });
+    expect(
+      await execute(
+        "get_approval_reviewers",
+        { role: "roles/projectOwner" },
+        "approval-members"
+      )
+    ).toMatchObject({ result: "approval_reviewers" });
+    expect(createApprovalOverviewTool).toHaveBeenLastCalledWith({
+      projectName: "projects/example",
+      isCurrent: expect.any(Function),
+    });
+    expect(createApprovalReviewersTool).toHaveBeenLastCalledWith({
+      projectName: "projects/example",
+      workspaceName: "workspaces/example",
+      isCurrent: expect.any(Function),
+    });
+  });
+
+  test.each(
+    ["get_approval_overview", "get_approval_reviewers"].flatMap((tool) =>
+      ["workspace", "member", "revision", "missing-origin"].map((change) => ({
+        tool,
+        change,
+      }))
+    )
+  )(
+    "rejects $tool before referenced-Project RPCs when ownership is not current: $change",
+    async ({ tool, change }) => {
+      let revisionCurrent = true;
+      const execute = createToolExecutor({} as AppRouterInstance, {
+        context: "workspaces/example",
+        workspaceName: "workspaces/example",
+        referencedProject: "projects/referenced",
+        approvalScope: change === "missing-origin" ? undefined : approvalScope,
+        isApiScopeCurrent: () => revisionCurrent,
+      });
+      if (change === "workspace") {
+        useAppStore.setState({
+          workspace: create(WorkspaceSchema, { name: "workspaces/other" }),
+          workspaceResourceName: () => "workspaces/other",
+          currentUser: create(UserSchema, {
+            name: "users/member@example.com",
+            email: approvalScope.userEmail,
+            workspace: "workspaces/other",
+            state: State.ACTIVE,
+          }),
+        });
+      } else if (change === "member") {
+        useAppStore.setState({
+          currentUser: create(UserSchema, {
+            name: "users/other@example.com",
+            email: "other@example.com",
+            workspace: approvalScope.workspaceName,
+            state: State.ACTIVE,
+          }),
+        });
+      } else if (change === "revision") revisionCurrent = false;
+
+      const args =
+        tool === "get_approval_reviewers" ? { role: "roles/projectOwner" } : {};
+      const result = await execute(tool, args, "stale-approval");
+      expect(projectApi.getProject).not.toHaveBeenCalled();
+      expect(result.kind).toBe("tool_result");
+      if (result.kind !== "tool_result")
+        throw new Error("Expected a scope rejection");
+      expect(JSON.parse(result.result).error).toBeTypeOf("string");
+    }
+  );
+
+  test.each([
+    { tool: "get_approval_overview", expected: "approval_overview" },
+    { tool: "get_approval_reviewers", expected: "approval_reviewers" },
+  ])(
+    "keeps referenced-Project admission for a current $tool scope",
+    async ({ tool, expected }) => {
+      const execute = createToolExecutor({} as AppRouterInstance, {
+        context: "workspaces/example",
+        workspaceName: "workspaces/example",
+        referencedProject: "projects/referenced",
+        approvalScope,
+        isApiScopeCurrent: () => true,
+      });
+      const args =
+        tool === "get_approval_reviewers" ? { role: "roles/projectOwner" } : {};
+      expect(await execute(tool, args, "current-approval")).toMatchObject({
+        result: expected,
+      });
+      expect(projectApi.getProject).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ name: "projects/referenced" }),
+        expect.anything()
+      );
+    }
+  );
+
+  test("does not turn a Workspace chat into a Project membership scope", () => {
+    createToolExecutor({} as AppRouterInstance, {
+      context: "workspaces/example",
+      workspaceName: "workspaces/example",
+    });
+    expect(createApprovalReviewersTool).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        projectName: undefined,
+        workspaceName: "workspaces/example",
+      })
+    );
+  });
+
+  test.each([
+    { referencedDatabase: "instances/main/databases/demo" },
+    { referencedIssue: "projects/example/issues/1" },
+    { referencedPlan: "projects/example/plans/1" },
+  ])(
+    "does not promote a narrower reference into selected Project scope: %j",
+    (resource) => {
+      createToolExecutor({} as AppRouterInstance, {
+        context: "workspaces/example",
+        workspaceName: "workspaces/example",
+        referencedProject: "projects/example",
+        ...resource,
+      });
+      expect(createApprovalOverviewTool).toHaveBeenLastCalledWith(
+        expect.objectContaining({ projectName: undefined })
+      );
+      expect(createApprovalReviewersTool).toHaveBeenLastCalledWith(
+        expect.objectContaining({ projectName: undefined })
+      );
+    }
+  );
+
+  test("retains a Project-bound chat's scope for a resource inside that same Project", () => {
+    createToolExecutor({} as AppRouterInstance, {
+      context: "projects/example",
+      workspaceName: "workspaces/example",
+      referencedProject: "projects/example",
+      referencedIssue: "projects/example/issues/1",
+    });
+    expect(createApprovalReviewersTool).toHaveBeenLastCalledWith(
+      expect.objectContaining({ projectName: "projects/example" })
+    );
+  });
+
+  test("retains an explicit Project reference when the same turn also selects a child", () => {
+    createToolExecutor({} as AppRouterInstance, {
+      context: "workspaces/example",
+      workspaceName: "workspaces/example",
+      referencedProject: "projects/example",
+      approvalProjectReference: "projects/example",
+      referencedIssue: "projects/example/issues/1",
+    });
+    expect(createApprovalReviewersTool).toHaveBeenLastCalledWith(
+      expect.objectContaining({ projectName: "projects/example" })
+    );
+  });
+});
+
+describe("captured-flow reviewer lookups", () => {
+  const context = {
+    workspaceName: "workspaces/example",
+    userName: "users/member@example.com",
+    chatId: "preview-chat",
+  };
+  const approvalScope = {
+    workspaceName: context.workspaceName,
+    userEmail: "member@example.com",
+  };
+  const snapshot = {
+    source: ApprovalSource.REQUEST_ACCESS,
+    title: "Captured reviewers",
+    roles: ["roles/projectOwner"],
+  };
+  const options = {
+    ...context,
+    context: context.workspaceName,
+    approvalScope,
+    approvalReviewerLookup: true as const,
+    approvalReviewerFlow: snapshot,
+    runMode: "read-only" as const,
+    referencedProject: "projects/referenced",
+    approvalProjectReference: "projects/referenced",
+    isApiScopeCurrent: () => true,
+  };
+  let restoreApp: () => void;
+  beforeEach(() => {
+    const app = useAppStore.getState();
+    restoreApp = () => useAppStore.setState(app);
+    useAppStore.setState({
+      workspace: create(WorkspaceSchema, { name: context.workspaceName }),
+      workspaceResourceName: () => context.workspaceName,
+      serverInfo: {
+        ...app.serverInfo,
+        workspace: context.workspaceName,
+      } as typeof app.serverInfo,
+      currentUser: create(UserSchema, {
+        name: context.userName,
+        email: approvalScope.userEmail,
+        workspace: context.workspaceName,
+      }),
+      hasWorkspacePermission: (permission) => permission !== "bb.settings.set",
+      hasInstanceFeature: () => true,
+    });
+    approvalDraftApi.snapshot.mockReset().mockResolvedValue(undefined);
+    approvalDraftApi.prepare.mockReset();
+  });
+  afterEach(() => restoreApp());
+
+  test.each([
+    {
+      kind: "input",
+      resourceKind: "database",
+      defaultValue: "instances/prod/databases/orders",
+    },
+    {
+      kind: "choose",
+      resourceKind: "database",
+      options: [{ value: "instances/prod/databases/orders", label: "Orders" }],
+    },
+  ])(
+    "rejects database-backed ask_user $kind before verification even when the form is closed",
+    async (args) => {
+      approvalDraftApi.snapshot.mockResolvedValue(undefined);
+      resourceChoiceApi.validate.mockResolvedValue([
+        { value: "instances/prod/databases/orders", label: "Orders" },
+      ]);
+      const execute = createToolExecutor({} as AppRouterInstance, options);
+      expect(
+        await execute(
+          "ask_user",
+          { ...args, prompt: "Choose a database" },
+          "forbidden-database-picker"
+        )
+      ).toMatchObject({
+        kind: "tool_result",
+        result: expect.stringContaining("read-only approval reviewer lookup"),
+      });
+      expect(resourceChoiceApi.validate).not.toHaveBeenCalled();
+      expect(projectApi.getProject).not.toHaveBeenCalled();
+      expect(databaseApi.getDatabase).not.toHaveBeenCalled();
+    }
+  );
+
+  test.each([
+    { kind: "input", prompt: "Select @Project in your reply." },
+    {
+      kind: "choose",
+      resourceKind: "none",
+      prompt: "Which role?",
+      options: [
+        { value: "role", label: "First role" },
+        { value: "custom", label: "Another question", kind: "custom-input" },
+      ],
+    },
+  ])("retains ordinary ask_user $kind for a captured flow", async (args) => {
+    const execute = createToolExecutor({} as AppRouterInstance, options);
+    expect(await execute("ask_user", args, "clarify-preview")).toMatchObject({
+      kind: "ask_user",
+      ask: { prompt: args.prompt },
+    });
+    expect(resourceChoiceApi.validate).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    { change: "permission", captured: true },
+    { change: "feature", captured: true },
+    { change: "permission", captured: false },
+    { change: "feature", captured: false },
+  ])(
+    "stops group and principal reads if $change is revoked while IAM is pending (captured: $captured)",
+    async ({ change, captured }) => {
+      const actual = await vi.importActual<
+        typeof import("./approvalReviewers")
+      >("./approvalReviewers");
+      vi.mocked(createApprovalReviewersTool).mockImplementationOnce(
+        actual.createApprovalReviewersTool
+      );
+      let resolvePolicy!: (
+        policy: ReturnType<typeof create<typeof IamPolicySchema>>
+      ) => void;
+      reviewerApi.projectPolicy.mockReset().mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolvePolicy = resolve;
+          })
+      );
+      reviewerApi.workspacePolicy
+        .mockReset()
+        .mockResolvedValue(create(IamPolicySchema));
+      reviewerApi.group.mockReset().mockResolvedValue({
+        name: "groups/reviewers@example.com",
+        email: "reviewers@example.com",
+        members: [],
+      });
+      reviewerApi.user.mockReset().mockResolvedValue(
+        create(UserSchema, {
+          name: "users/member@example.com",
+          email: "member@example.com",
+          state: State.ACTIVE,
+        })
+      );
+      const execute = createToolExecutor({} as AppRouterInstance, {
+        ...options,
+        approvalReviewerFlow: captured ? snapshot : undefined,
+      });
+      const pending = execute(
+        "get_approval_reviewers",
+        { role: snapshot.roles[0] },
+        "revoked-during-IAM"
+      );
+      await vi.waitFor(() =>
+        expect(reviewerApi.projectPolicy).toHaveBeenCalledOnce()
+      );
+      if (change === "permission")
+        useAppStore.setState({ hasWorkspacePermission: () => false });
+      else useAppStore.setState({ hasInstanceFeature: () => false });
+      resolvePolicy(
+        create(IamPolicySchema, {
+          bindings: [
+            {
+              role: snapshot.roles[0],
+              members: [
+                "group:reviewers@example.com",
+                "user:member@example.com",
+              ],
+            },
+          ],
+        })
+      );
+      const result = await pending;
+      expect(reviewerApi.group).not.toHaveBeenCalled();
+      expect(reviewerApi.user).not.toHaveBeenCalled();
+      expect(result.kind).toBe("tool_result");
+      if (result.kind !== "tool_result")
+        throw new Error("Expected scope refusal");
+      expect(JSON.parse(result.result).error).toBeTypeOf("string");
+      expect(result.result).not.toContain("holders");
+    }
+  );
+
+  test.each(["group", "principal"])(
+    "discards membership if permission is revoked while a %s read is pending",
+    async (stage) => {
+      const actual = await vi.importActual<
+        typeof import("./approvalReviewers")
+      >("./approvalReviewers");
+      vi.mocked(createApprovalReviewersTool).mockImplementationOnce(
+        actual.createApprovalReviewersTool
+      );
+      reviewerApi.projectPolicy.mockReset().mockResolvedValue(
+        create(IamPolicySchema, {
+          bindings: [
+            {
+              role: snapshot.roles[0],
+              members: ["group:reviewers@example.com"],
+            },
+          ],
+        })
+      );
+      reviewerApi.workspacePolicy
+        .mockReset()
+        .mockResolvedValue(create(IamPolicySchema));
+      const group = {
+        name: "groups/reviewers@example.com",
+        email: "reviewers@example.com",
+        members: [{ member: context.userName }],
+      };
+      const user = create(UserSchema, {
+        name: context.userName,
+        email: approvalScope.userEmail,
+        state: State.ACTIVE,
+      });
+      let finishRead!: () => void;
+      reviewerApi.group.mockReset().mockImplementationOnce(() =>
+        stage === "group"
+          ? new Promise((resolve) => {
+              finishRead = () => resolve(group);
+            })
+          : Promise.resolve(group)
+      );
+      reviewerApi.user.mockReset().mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            finishRead = () => resolve(user);
+          })
+      );
+      const execute = createToolExecutor({} as AppRouterInstance, options);
+      const pending = execute(
+        "get_approval_reviewers",
+        { role: snapshot.roles[0] },
+        "revoked-during-principal"
+      );
+      await vi.waitFor(() =>
+        expect(
+          stage === "group" ? reviewerApi.group : reviewerApi.user
+        ).toHaveBeenCalledOnce()
+      );
+      useAppStore.setState({ hasWorkspacePermission: () => false });
+      finishRead();
+      const result = await pending;
+      if (stage === "group") expect(reviewerApi.user).not.toHaveBeenCalled();
+      if (result.kind !== "tool_result")
+        throw new Error("Expected scope refusal");
+      expect(JSON.parse(result.result).error).toBeTypeOf("string");
+      expect(result.result).not.toContain("holders");
+    }
+  );
+
+  test.each([
+    "get_approval_overview",
+    "get_project_overview",
+    "get_approval_reviewers",
+  ])(
+    "keeps %s available after the form closes or the current page changes",
+    async (name) => {
+      const execute = createToolExecutor({} as AppRouterInstance, {
+        ...options,
+        canUseCurrentPage: () => false,
+        canUseCurrentChat: () => true,
+      });
+      expect(
+        await execute(name, { role: snapshot.roles[0] }, "closed-form")
+      ).toMatchObject({ result: name.slice(4) });
+      expect(approvalDraftApi.snapshot).not.toHaveBeenCalled();
+    }
+  );
+
+  test("rejects lookup reads when the originating chat is no longer current", async () => {
+    const read = vi.fn(async () => "must-not-read");
+    vi.mocked(createApprovalReviewersTool).mockReturnValueOnce(read);
+    const execute = createToolExecutor({} as AppRouterInstance, {
+      ...options,
+      canUseCurrentChat: () => false,
+    });
+    const result = await execute(
+      "get_approval_reviewers",
+      { role: snapshot.roles[0] },
+      "background-chat"
+    );
+    if (result.kind !== "tool_result")
+      throw new Error("Expected scope refusal");
+    expect(JSON.parse(result.result).error).toBeTypeOf("string");
+    expect(read).not.toHaveBeenCalled();
+    expect(projectApi.getProject).not.toHaveBeenCalled();
+  });
+
+  test.each(["workspaceName", "userName"] as const)(
+    "requires an explicit signed-in %s for reviewer reads",
+    async (field) => {
+      const read = vi.fn(async () => "must-not-read");
+      vi.mocked(createApprovalReviewersTool).mockReturnValueOnce(read);
+      const execute = createToolExecutor({} as AppRouterInstance, {
+        ...options,
+        [field]: undefined,
+      });
+      const result = await execute(
+        "get_approval_reviewers",
+        { role: snapshot.roles[0] },
+        "missing-identity"
+      );
+      if (result.kind !== "tool_result")
+        throw new Error("Expected scope refusal");
+      expect(JSON.parse(result.result).error).toBeTypeOf("string");
+      expect(read).not.toHaveBeenCalled();
+    }
+  );
+
+  test.each([
+    "call_api",
+    "search_api",
+    "navigate",
+    "dom_action",
+    "get_page_state",
+    "get_approval_rule_draft",
+    "prepare_approval_rule_draft",
+  ])("keeps %s blocked with an actual Project mention", async (name) => {
+    const execute = createToolExecutor({} as AppRouterInstance, options);
+    expect(await execute(name, {}, "blocked-preview")).toMatchObject({
+      result: expect.stringContaining("read-only approval reviewer lookup"),
+    });
+    expect(approvalDraftApi.snapshot).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    "get_approval_overview",
+    "get_project_overview",
+    "get_approval_reviewers",
+  ])(
+    "rejects an invalid capture before any metadata read for %s",
+    async (name) => {
+      const read = vi.fn(async () => "must-not-read");
+      vi.mocked(createApprovalReviewersTool).mockReturnValueOnce(read);
+      vi.mocked(createApprovalOverviewTool).mockReturnValueOnce(read);
+      vi.mocked(createProjectOverviewTool).mockReturnValueOnce(read);
+      const execute = createToolExecutor({} as AppRouterInstance, {
+        ...options,
+        approvalReviewerFlow: null,
+      });
+      const result = await execute(
+        name,
+        { role: snapshot.roles[0] },
+        "invalid-capture"
+      );
+      expect(result).toMatchObject({
+        result: expect.stringContaining("captured approval flow"),
+      });
+      expect(read).not.toHaveBeenCalled();
+      expect(projectApi.getProject).not.toHaveBeenCalled();
+    }
+  );
+
+  test.each(["permission", "identity", "scope"])(
+    "rejects changed %s before membership reads",
+    async (change) => {
+      const read = vi.fn(async () => "must-not-read");
+      vi.mocked(createApprovalReviewersTool).mockReturnValueOnce(read);
+      const execute = createToolExecutor({} as AppRouterInstance, options);
+      if (change === "permission")
+        useAppStore.setState({ hasWorkspacePermission: () => false });
+      if (change === "identity")
+        useAppStore.setState({
+          currentUser: create(UserSchema, {
+            name: "users/other@example.com",
+            email: "other@example.com",
+            workspace: context.workspaceName,
+          }),
+        });
+      if (change === "scope")
+        useAppStore.setState({
+          workspaceResourceName: () => "workspaces/other",
+        });
+      const result = await execute(
+        "get_approval_reviewers",
+        { role: snapshot.roles[0] },
+        "stale-access"
+      );
+      expect(result.kind).toBe("tool_result");
+      if (result.kind !== "tool_result")
+        throw new Error("Expected scope refusal");
+      expect(JSON.parse(result.result).error).toBeTypeOf("string");
+      expect(read).not.toHaveBeenCalled();
+      expect(projectApi.getProject).not.toHaveBeenCalled();
+    }
+  );
+
+  test("rejects reviewer roles outside the captured flow", async () => {
+    const read = vi.fn(async () => "must-not-read");
+    vi.mocked(createApprovalReviewersTool).mockReturnValueOnce(read);
+    const execute = createToolExecutor({} as AppRouterInstance, options);
+    const result = await execute(
+      "get_approval_reviewers",
+      { role: "roles/workspaceAdmin" },
+      "unrelated-role"
+    );
+    expect(result).toMatchObject({
+      result: expect.stringContaining("captured approval flow"),
+    });
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    "get_approval_overview",
+    "get_project_overview",
+    "get_approval_reviewers",
+  ])("does not inspect the form before or after %s", async (name) => {
+    const read = vi.fn(async () => {
+      return "captured-result";
+    });
+    vi.mocked(createApprovalReviewersTool).mockReturnValueOnce(read);
+    vi.mocked(createApprovalOverviewTool).mockReturnValueOnce(read);
+    vi.mocked(createProjectOverviewTool).mockReturnValueOnce(read);
+    const execute = createToolExecutor({} as AppRouterInstance, options);
+    const result = await execute(
+      name,
+      { role: snapshot.roles[0] },
+      "no-form-read"
+    );
+    expect(read).toHaveBeenCalledOnce();
+    expect(result).toEqual({ kind: "tool_result", result: "captured-result" });
+    expect(approvalDraftApi.snapshot).not.toHaveBeenCalled();
+  });
+
+  test.each(["permission", "identity", "scope"])(
+    "discards membership if %s changes during the read",
+    async (change) => {
+      const read = vi.fn(async () => {
+        if (change === "permission")
+          useAppStore.setState({ hasWorkspacePermission: () => false });
+        if (change === "identity")
+          useAppStore.setState({
+            currentUser: create(UserSchema, {
+              name: "users/other@example.com",
+              email: "other@example.com",
+              workspace: context.workspaceName,
+            }),
+          });
+        if (change === "scope")
+          useAppStore.setState({
+            workspaceResourceName: () => "workspaces/other",
+          });
+        return "must-not-expose";
+      });
+      vi.mocked(createApprovalReviewersTool).mockReturnValueOnce(read);
+      const execute = createToolExecutor({} as AppRouterInstance, options);
+      const result = await execute(
+        "get_approval_reviewers",
+        { role: snapshot.roles[0] },
+        "changed-during-membership"
+      );
+      expect(read).toHaveBeenCalledOnce();
+      if (result.kind !== "tool_result")
+        throw new Error("Expected scope refusal");
+      expect(JSON.parse(result.result).error).toBeTypeOf("string");
+      expect(result.result).not.toContain("must-not-expose");
+    }
+  );
+
+  test.each([undefined, snapshot])(
+    "retains the bound Project with capture %j",
+    (approvalReviewerFlow) => {
+      createToolExecutor({} as AppRouterInstance, {
+        ...options,
+        context: "projects/referenced",
+        referencedProject: undefined,
+        approvalProjectReference: undefined,
+        approvalReviewerFlow,
+      });
+      expect(createApprovalReviewersTool).toHaveBeenLastCalledWith(
+        expect.objectContaining({ projectName: "projects/referenced" })
+      );
+      expect(createApprovalOverviewTool).toHaveBeenLastCalledWith(
+        expect.objectContaining({ projectName: "projects/referenced" })
+      );
+      expect(createProjectOverviewTool).toHaveBeenLastCalledWith({
+        projectName: "projects/referenced",
+      });
+    }
+  );
+
+  test.each([undefined, snapshot])(
+    "does not promote a narrower reference to a selected Project with capture %j",
+    (approvalReviewerFlow) => {
+      for (const reference of [
+        { referencedDatabase: "instances/prod/databases/orders" },
+        { referencedIssue: "projects/referenced/issues/1" },
+        { referencedPlan: "projects/referenced/plans/1" },
+      ]) {
+        createToolExecutor({} as AppRouterInstance, {
+          ...options,
+          ...reference,
+          approvalProjectReference: undefined,
+          approvalReviewerFlow,
+        });
+        expect(createApprovalReviewersTool).toHaveBeenLastCalledWith(
+          expect.objectContaining({ projectName: undefined })
+        );
+        expect(createApprovalOverviewTool).toHaveBeenLastCalledWith(
+          expect.objectContaining({ projectName: undefined })
+        );
+      }
+    }
+  );
+
+  test("retains Project read admission for a captured flow", async () => {
+    projectApi.getProject.mockRejectedValueOnce(
+      new ConnectError("Permission denied", Code.PermissionDenied)
+    );
+    const read = vi.fn(async () => "must-not-read");
+    vi.mocked(createApprovalReviewersTool).mockReturnValueOnce(read);
+    const execute = createToolExecutor({} as AppRouterInstance, options);
+    expect(
+      await execute(
+        "get_approval_reviewers",
+        { role: snapshot.roles[0] },
+        "project-denied"
+      )
+    ).toMatchObject({ result: expect.stringContaining("do not have access") });
+    expect(read).not.toHaveBeenCalled();
+    expect(approvalDraftApi.snapshot).not.toHaveBeenCalled();
+  });
+
+  test("revalidates permissions after Project admission and before membership reads", async () => {
+    const read = vi.fn(async () => "must-not-read");
+    vi.mocked(createApprovalReviewersTool).mockReturnValueOnce(read);
+    projectApi.getProject.mockImplementationOnce(async () => {
+      useAppStore.setState({ hasWorkspacePermission: () => false });
+      return { name: "projects/referenced", state: State.ACTIVE };
+    });
+    const execute = createToolExecutor({} as AppRouterInstance, options);
+    const result = await execute(
+      "get_approval_reviewers",
+      { role: snapshot.roles[0] },
+      "revoked-during-admission"
+    );
+    if (result.kind !== "tool_result")
+      throw new Error("Expected scope refusal");
+    expect(JSON.parse(result.result).error).toBeTypeOf("string");
+    expect(read).not.toHaveBeenCalled();
+  });
+
+  test("does not follow mutations to the captured role array", async () => {
+    const captured = structuredClone(snapshot);
+    const read = vi.fn(async () => "captured-result");
+    vi.mocked(createApprovalReviewersTool).mockReturnValueOnce(read);
+    const execute = createToolExecutor({} as AppRouterInstance, {
+      ...options,
+      approvalReviewerFlow: captured,
+    });
+    captured.roles.splice(0, captured.roles.length, "roles/workspaceAdmin");
+    expect(
+      await execute(
+        "get_approval_reviewers",
+        { role: snapshot.roles[0] },
+        "original-capture"
+      )
+    ).toEqual({ kind: "tool_result", result: "captured-result" });
+    expect(
+      await execute(
+        "get_approval_reviewers",
+        { role: captured.roles[0] },
+        "mutated-capture"
+      )
+    ).toMatchObject({
+      result: expect.stringContaining("captured approval flow"),
+    });
+    expect(read).toHaveBeenCalledOnce();
+  });
+
+  test("retains the approved role if call arguments change during Project admission", async () => {
+    const args = { role: snapshot.roles[0] };
+    const read = vi.fn(async () => "captured-result");
+    vi.mocked(createApprovalReviewersTool).mockReturnValueOnce(read);
+    projectApi.getProject.mockImplementationOnce(async () => {
+      args.role = "roles/workspaceAdmin";
+      return { name: "projects/referenced", state: State.ACTIVE };
+    });
+    const execute = createToolExecutor({} as AppRouterInstance, options);
+    expect(
+      await execute("get_approval_reviewers", args, "mutated-arguments")
+    ).toEqual({ kind: "tool_result", result: "captured-result" });
+    expect(read).toHaveBeenCalledExactlyOnceWith({ role: snapshot.roles[0] });
+  });
+
+  test("preserves partial and unavailable membership evidence", async () => {
+    const result = JSON.stringify({
+      status: "partial",
+      sources: { projectPolicy: "unavailable", workspacePolicy: "available" },
+      holders: [],
+      membershipOnly: true,
+      requestEligibility: "not_evaluated",
+    });
+    vi.mocked(createApprovalReviewersTool).mockReturnValueOnce(
+      vi.fn(async () => result)
+    );
+    const execute = createToolExecutor({} as AppRouterInstance, options);
+    expect(
+      await execute(
+        "get_approval_reviewers",
+        { role: snapshot.roles[0] },
+        "partial-membership"
+      )
+    ).toEqual({ kind: "tool_result", result });
+  });
+});
 
 test("an obsolete recovery binding does not hide the normal tool menu", () => {
   const legacy = { runMode: "default" as const, apiRecoveryOnly: true };
@@ -910,6 +2419,62 @@ describe("JIT tools", () => {
       result: expect.stringContaining("not selected"),
     });
   });
+
+  test("prepares a selected chat's Access Grant draft without live page access", async () => {
+    const execute = createToolExecutor({} as AppRouterInstance, {
+      context: "projects/sample",
+      workspaceName: "workspaces/example",
+      canUseCurrentChat: () => true,
+      canUseCurrentPage: () => false,
+    });
+    const args = {
+      project: "projects/sample",
+      database: "instances/main/databases/app",
+      statement: "SELECT email FROM people",
+      unmask: false,
+    };
+    expect(await execute("prepare_access_grant_draft", args, "draft")).toEqual({
+      kind: "tool_result",
+      result: "jit_draft",
+    });
+    expect(jitApi.prepare).toHaveBeenCalledExactlyOnceWith(args);
+  });
+
+  test.each([false, true])(
+    "blocks an unselected chat's Access Grant draft even with page access=%s",
+    async (pageAccess) => {
+      const execute = createToolExecutor({} as AppRouterInstance, {
+        canUseCurrentChat: () => false,
+        canUseCurrentPage: () => pageAccess,
+      });
+      expect(
+        await execute("prepare_access_grant_draft", {}, "draft")
+      ).toMatchObject({
+        kind: "tool_result",
+        result: expect.stringContaining("not selected"),
+      });
+      expect(jitApi.prepare).not.toHaveBeenCalled();
+    }
+  );
+
+  test("discards an Access Grant draft when chat scope changes during preparation", async () => {
+    let current = true;
+    jitApi.prepare.mockImplementationOnce(async () => {
+      current = false;
+      return "jit_draft";
+    });
+    const execute = createToolExecutor({} as AppRouterInstance, {
+      canUseCurrentChat: () => current,
+      canUseCurrentPage: () => false,
+    });
+    expect(
+      await execute("prepare_access_grant_draft", {}, "draft")
+    ).toMatchObject({
+      kind: "tool_result",
+      result: expect.stringContaining("not selected"),
+    });
+    expect(jitApi.prepare).toHaveBeenCalledOnce();
+  });
 });
 
 import { checkPreparedApiPermission } from "./apiPermissionPreflight";
@@ -944,8 +2509,17 @@ test("builds semantic type choices from current settings rather than model optio
   expect(result.kind).toBe("ask_user");
   if (result.kind !== "ask_user") return;
   expect(result.ask.options?.map((option) => option.value)).toEqual([
-    "semantic-type:bb.default",
-    "semantic-type:bb.default-partial",
+    "semantic-type:bb.email",
+    "semantic-type:bb.phone",
+    "semantic-type:bb.person_name",
+    "semantic-type:bb.address",
+    "semantic-type:bb.birth_date",
+    "semantic-type:bb.national_id",
+    "semantic-type:bb.credit_card",
+    "semantic-type:bb.bank_account",
+    "semantic-type:bb.ip_address",
+    "semantic-type:bb.secret",
+    "semantic-type:bb.sensitive",
     "action:create-semantic-type",
   ]);
   expect(result.ask.defaultValue).toBeUndefined();
@@ -1463,6 +3037,52 @@ describe("prepare_masking_exemption_draft target evidence", () => {
 });
 
 describe("done tool", () => {
+  test("offers SQL markers only in eligible turns and ignores invalid indexes before their quota", async () => {
+    const options = { enableSqlEditorBlocks: true };
+    const definition = getToolDefinitions(options).find(
+      (tool) => tool.name === "done"
+    );
+    expect(definition?.parametersSchema).toMatchObject({
+      properties: {
+        actions: {
+          maxItems: 8,
+          items: {
+            properties: {
+              kind: { enum: expect.arrayContaining(["sql-editor-block"]) },
+              blockIndex: { type: "integer", minimum: 0 },
+            },
+          },
+        },
+      },
+    });
+    const text = "```sql\r\n  SELECT 1;  \r\n```";
+    const action = { kind: "sql-editor-block", blockIndex: 0 };
+    const actions = [91, 92, 93, 94, 0].map((blockIndex) => ({
+      ...action,
+      blockIndex,
+    }));
+    const qualified = createToolExecutor({} as AppRouterInstance, options);
+    const readOnly = createToolExecutor({} as AppRouterInstance, {
+      ...options,
+      runMode: "read-only",
+    });
+    await expect(
+      qualified("done", { text, success: true, actions }, "done")
+    ).resolves.toEqual({
+      kind: "done",
+      text,
+      success: true,
+      actions: [action],
+    });
+    await expect(
+      readOnly("done", { text, success: true, actions }, "done")
+    ).resolves.toEqual({
+      kind: "done",
+      text,
+      success: true,
+    });
+  });
+
   test("identifies current unsaved existing-rule fields as review-only", async () => {
     const snapshot = {
       sessionId: "editor-existing",
@@ -1511,6 +3131,46 @@ describe("done tool", () => {
       });
       expect(JSON.parse(prepared.result)).not.toHaveProperty("draftId");
     }
+  });
+
+  test("never returns an unsaved editor's MD5 salt to the model", async () => {
+    const snapshot = {
+      sessionId: "editor-md5",
+      revision: "3",
+      mode: "edit" as const,
+      title: "Hash email",
+      condition: 'resource.column_name == "email"',
+      algorithm: create(AlgorithmSchema, {
+        mask: { case: "md5Mask", value: { salt: "plaintext-salt" } },
+      }),
+    };
+    maskingDraftApi.snapshot.mockResolvedValueOnce(snapshot);
+    const executor = createToolExecutor({} as AppRouterInstance, {
+      chatId: "chat-1",
+      userName: "users/1",
+      workspaceName: "workspaces/test",
+    });
+
+    const result = await executor("get_masking_rule_draft", {}, "read-md5");
+    expect(result.kind).toBe("tool_result");
+    if (result.kind === "tool_result") {
+      expect(result.result).not.toContain("plaintext-salt");
+      expect(JSON.parse(result.result).draft).toEqual({
+        sessionId: "editor-md5",
+        revision: "3",
+        mode: "edit",
+        title: "Hash email",
+        condition: 'resource.column_name == "email"',
+        algorithm: { kind: "md5-mask", saltConfigured: true },
+      });
+    }
+
+    await executor("prepare_masking_rule_draft", {}, "prepare-md5");
+    expect(maskingDraftApi.prepare).toHaveBeenLastCalledWith(
+      {},
+      expect.anything(),
+      { requireSourceMatch: true, source: snapshot }
+    );
   });
 
   test("anchors a refinement to the unsaved snapshot actually read by this run", async () => {
@@ -2391,9 +4051,11 @@ describe("diagnostic capability", () => {
     "prepare_masking_rule_draft",
     "prepare_masking_exemption_draft",
     "prepare_semantic_type_draft",
+    "prepare_access_grant_draft",
   ])("rejects forged diagnostic %s calls", async (name) => {
     const result = await createToolExecutor({} as AppRouterInstance, {
       capability,
+      canUseCurrentChat: () => true,
     })(name, {}, "blocked");
     expect(result).toMatchObject({
       kind: "tool_result",
@@ -3910,6 +5572,9 @@ describe("agent tools read-only mode", () => {
     expect(
       getToolDefinitions({ runMode: "read-only" }).map((tool) => tool.name)
     ).toEqual([
+      "get_approval_overview",
+      "get_approval_rule_draft",
+      "get_approval_reviewers",
       "get_page_state",
       "get_project_overview",
       "get_project_governance_overview",
@@ -5627,6 +7292,7 @@ describe("agent tools ask_user", () => {
                   "draft-plan",
                   "draft-issue-comment",
                   "draft-masking-rule",
+                  "draft-approval-rule",
                   "draft-masking-exemption",
                   "draft-semantic-type",
                   "continue",
@@ -5834,6 +7500,75 @@ describe("agent tools ask_user", () => {
       })
     );
   });
+
+  test.each([undefined, "input"])(
+    "marks Project input without listing resources (kind %s)",
+    async (kind) => {
+      const executeTool = createToolExecutor({} as AppRouterInstance);
+      const askUser = getToolDefinitions().find(
+        (tool) => tool.name === "ask_user"
+      );
+      expect(askUser?.parametersSchema).toMatchObject({
+        properties: { inputResourceKind: { enum: ["project"] } },
+      });
+      expect(
+        await executeTool(
+          "ask_user",
+          {
+            prompt: "Which project should I check?",
+            kind,
+            inputResourceKind: "project",
+          },
+          "project-input"
+        )
+      ).toMatchObject({
+        kind: "ask_user",
+        ask: { kind: "input", inputResourceKind: "project" },
+      });
+      expect(projectApi.getProject).not.toHaveBeenCalled();
+      expect(resourceChoiceApi.validate).not.toHaveBeenCalled();
+    }
+  );
+
+  test.each([
+    { kind: "confirm" },
+    { kind: "choose", options: [{ label: "Orders", value: "orders" }] },
+    { kind: "other" },
+    { inputResourceKind: "database" },
+    { inputResourceKind: null },
+    { options: [] },
+    { defaultValue: "projects/orders" },
+    { resourceProject: "projects/orders" },
+    { defaultResource: { kind: "project", name: "projects/orders" } },
+    { apiPermission: { actionId: "action", operationId: "write" } },
+    {
+      resourceKind: "database",
+      defaultValue: "instances/prod/databases/orders",
+    },
+    { confirmLabel: "Continue" },
+    { cancelLabel: "Cancel" },
+  ])(
+    "rejects malformed Project input metadata before resource reads: %j",
+    async (metadata) => {
+      const executeTool = createToolExecutor({} as AppRouterInstance);
+      expect(
+        await executeTool(
+          "ask_user",
+          {
+            prompt: "Which project?",
+            inputResourceKind: "project",
+            ...metadata,
+          },
+          "invalid-project-input"
+        )
+      ).toMatchObject({
+        kind: "tool_result",
+        result: expect.stringContaining("Project input"),
+      });
+      expect(projectApi.getProject).not.toHaveBeenCalled();
+      expect(resourceChoiceApi.validate).not.toHaveBeenCalled();
+    }
+  );
 
   test("parses choose prompts with sanitized options", async () => {
     const executeTool = createToolExecutor({} as AppRouterInstance);
@@ -6249,6 +7984,7 @@ describe("agent tools concurrency guard", () => {
 
       const executeTool = createToolExecutor({} as AppRouterInstance, {
         chatId: "background-chat",
+        canUseCurrentChat: () => true,
         canUseCurrentPage: () => false,
       });
       const result = await executeTool(name, {}, `tool-${name}`);

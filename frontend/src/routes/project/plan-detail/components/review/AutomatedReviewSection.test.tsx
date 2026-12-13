@@ -310,7 +310,7 @@ beforeEach(() => {
   mocks.issuePlan = mocks.planName;
   mocks.issueName = "projects/p/issues/1";
   mocks.planCheckRuns = [];
-  mocks.serverInfo = undefined;
+  mocks.serverInfo = { aiEnabled: true, aiSqlReviewEnabled: false };
   mocks.editing = false;
   mocks.ciSamplingSize = 0;
   mocks.targets = ["instances/i/databases/hr_test"];
@@ -736,7 +736,7 @@ describe("AutomatedReviewSection", () => {
     expect((run as HTMLButtonElement).disabled).toBe(true);
   });
 
-  test("a finished review that includes the AI review offers Rerun behind a confirmation", async () => {
+  test("a finished AI review reruns directly without a blanket cost confirmation", async () => {
     mocks.serverInfo = AI_ON;
     mocks.review = {
       loadFailed: false,
@@ -744,20 +744,11 @@ describe("AutomatedReviewSection", () => {
       run: reviewRun(ReviewRun_State.SUCCEEDED),
     };
     renderSection([row("review", "passed")]);
-    fireEvent.click(
-      screen.getByRole("button", { name: /plan.automated-review.rerun/ })
-    );
-    expect(mocks.runReview).not.toHaveBeenCalled();
-    expect(
-      screen.getByText("plan.automated-review.run-again-title")
-    ).toBeDefined();
-    const confirm = screen
-      .getAllByRole("button", { name: "plan.automated-review.rerun" })
-      .at(-1);
     await act(async () => {
-      fireEvent.click(confirm!);
+      fireEvent.click(screen.getByRole("button", { name: /plan.automated-review.rerun/ }));
     });
     expect(mocks.runReview).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
   });
 
   test("offers Retry when the run could not be read", async () => {
@@ -824,7 +815,7 @@ describe("AutomatedReviewSection", () => {
     );
   });
 
-  test("Re-run all asks first when the review makes model calls", async () => {
+  test("Re-run all starts directly even when the review makes model calls", async () => {
     mocks.serverInfo = AI_ON;
     mocks.review = {
       loadFailed: false,
@@ -833,13 +824,6 @@ describe("AutomatedReviewSection", () => {
     };
     renderSection([row("review", "passed")]);
     await rerunAll();
-    expect(mocks.runChecks).not.toHaveBeenCalled();
-    expect(mocks.runReview).not.toHaveBeenCalled();
-    await act(async () => {
-      fireEvent.click(
-        screen.getByRole("button", { name: "plan.automated-review.rerun-all" })
-      );
-    });
     expect(mocks.runChecks).toHaveBeenCalledOnce();
     expect(mocks.runReview).toHaveBeenCalledOnce();
   });

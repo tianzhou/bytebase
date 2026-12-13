@@ -389,6 +389,29 @@ describe("PlanDetailHeader draft ownership", () => {
     });
   });
 
+  test("Add description shows only to a reader who may edit, and opens the editor in its place", () => {
+    mocks.page = makePage();
+    mocks.page.plan.description = "";
+    const { unmount } = render(<PlanDetailHeaderDetails />);
+    fireEvent.click(screen.getByTestId("plan-description-add"));
+    expect(screen.queryByTestId("plan-description-add")).toBeNull();
+    expect(screen.getByRole("textbox")).toHaveValue("");
+    unmount();
+
+    mocks.page = { ...makePage(), readonly: true } as PlanDetailPageState;
+    mocks.page.plan.description = "";
+    const readonly = render(<PlanDetailHeaderDetails />);
+    expect(screen.queryByTestId("plan-description-add")).toBeNull();
+    readonly.unmount();
+
+    mocks.permissions = new Set();
+    mocks.page = makePage();
+    mocks.page.plan.description = "";
+    mocks.page.plan.creator = "users/someone-else";
+    render(<PlanDetailHeaderDetails />);
+    expect(screen.queryByTestId("plan-description-add")).toBeNull();
+  });
+
   test("preserves dirty title and description edits across polling updates", () => {
     const { rerender } = render(
       <>
@@ -588,6 +611,31 @@ describe("PlanDetailHeader draft ownership", () => {
     expect(mocks.updateIssue).not.toHaveBeenCalled();
   });
 
+  test("lists a database change with no targets instead of submitting it", () => {
+    mocks.permissions = new Set(["bb.plans.update", "bb.issues.update"]);
+    mocks.lifecycle = { kind: "ready-for-review" };
+    const page = makePage();
+    mocks.page = {
+      ...page,
+      plan: {
+        ...page.plan,
+        specs: [
+          { config: { case: "changeDatabaseConfig", value: { targets: [] } } },
+        ],
+      },
+    } as unknown as PlanDetailPageState;
+    render(<PlanDetailHeader />);
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "plan.ready-for-review" })
+    );
+
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "plan.targets.required"
+    );
+    expect(mocks.updateIssue).not.toHaveBeenCalled();
+  });
+
   test("confirms a named override before submitting past failed checks", async () => {
     mocks.permissions = new Set(["bb.plans.update", "bb.issues.update"]);
     mocks.lifecycle = { kind: "ready-for-review" };
@@ -597,7 +645,14 @@ describe("PlanDetailHeader draft ownership", () => {
       plan: {
         ...page.plan,
         planCheckRunStatusCount: { ERROR: 1 },
-        specs: [{ config: { case: "changeDatabaseConfig", value: {} } }],
+        specs: [
+          {
+            config: {
+              case: "changeDatabaseConfig",
+              value: { targets: ["instances/test/databases/db"] },
+            },
+          },
+        ],
       },
     } as unknown as PlanDetailPageState;
     render(<PlanDetailHeader />);
@@ -624,7 +679,14 @@ describe("PlanDetailHeader draft ownership", () => {
       plan: {
         ...page.plan,
         planCheckRunStatusCount: { ERROR: 1 },
-        specs: [{ config: { case: "changeDatabaseConfig", value: {} } }],
+        specs: [
+          {
+            config: {
+              case: "changeDatabaseConfig",
+              value: { targets: ["instances/test/databases/db"] },
+            },
+          },
+        ],
       },
       project: { ...page.project, enforceSqlReview: true },
     } as unknown as PlanDetailPageState;
@@ -711,6 +773,9 @@ describe("PlanDetailHeader draft ownership", () => {
     mocks.page = makePage({ planState: initialState });
     render(<PlanDetailHeader />);
 
+    fireEvent.click(screen.getByRole("button", { name: label }));
+    expect(mocks.updatePlan).not.toHaveBeenCalled();
+    expect(window.confirm).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole("button", { name: label }));
 
     await waitFor(() => expect(mocks.updatePlan).toHaveBeenCalledOnce());
@@ -800,6 +865,30 @@ describe("PlanDetailHeader draft ownership", () => {
     expect(notice).toHaveTextContent("plan.title-required");
   });
 
+  test("lists a database change with no targets instead of creating it", () => {
+    mocks.permissions = new Set(["bb.plans.create", "bb.issues.create"]);
+    mocks.lifecycle = { kind: "create" };
+    const page = makePage({ creating: true });
+    mocks.page = {
+      ...page,
+      plan: {
+        ...page.plan,
+        specs: [
+          { config: { case: "changeDatabaseConfig", value: { targets: [] } } },
+        ],
+      },
+    } as unknown as PlanDetailPageState;
+
+    render(<PlanDetailHeader />);
+
+    fireEvent.click(screen.getByRole("button", { name: "common.create" }));
+
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "plan.targets.required"
+    );
+    expect(mocks.createPlan).not.toHaveBeenCalled();
+  });
+
   test("puts the cursor in the empty title when that is the blocker", () => {
     mocks.permissions = new Set(["bb.plans.create", "bb.issues.create"]);
     mocks.lifecycle = { kind: "create" };
@@ -886,6 +975,19 @@ describe("PlanDetailHeader draft ownership", () => {
 });
 
 describe("PlanDetailHeader submitted issue behavior", () => {
+  test("retries only reads after a status transition succeeds but page refresh fails", async () => {
+    mocks.permissions = new Set(["bb.issues.update"]);
+    mocks.page = makePage({ draft: false });
+    vi.mocked(mocks.page.refreshState).mockRejectedValueOnce(new Error("Refresh failed"));
+    render(<PlanDetailHeader />);
+    fireEvent.click(screen.getByRole("button", { name: "issue.batch-transition.close" }));
+    fireEvent.click(screen.getByRole("button", { name: "issue.batch-transition.close" }));
+    await screen.findByText("Refresh failed");
+    fireEvent.click(screen.getByRole("button", { name: "common.refresh" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(mocks.batchUpdateIssuesStatus).toHaveBeenCalledOnce();
+    expect(mocks.page.refreshState).toHaveBeenCalledTimes(2);
+  });
   test("keeps submitted metadata and close mutations on the Issue service", async () => {
     mocks.permissions = new Set(["bb.issues.update"]);
     mocks.page = makePage({ draft: false });
@@ -910,6 +1012,8 @@ describe("PlanDetailHeader submitted issue behavior", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "issue.batch-transition.close" })
     );
+    expect(mocks.batchUpdateIssuesStatus).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("button", { name: "issue.batch-transition.close" }));
 
     await waitFor(() => expect(mocks.updateIssue).toHaveBeenCalledTimes(2));
     await waitFor(() =>

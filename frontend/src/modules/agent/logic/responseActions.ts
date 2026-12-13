@@ -10,6 +10,7 @@ import type { AgentHandoff, AgentResponseAction } from "./types";
 
 const MAX_ACTIONS = 4;
 const MAX_CONTINUE_ACTIONS = MAX_ACTIONS - 1;
+const MAX_SQL_BLOCK_ACTIONS = 4;
 const MAX_FOLLOW_UP_LENGTH = 140;
 const MAX_DRAFT_SQL_LENGTH = 100_000;
 const MAX_COMMENT_LENGTH = 10_000;
@@ -82,19 +83,39 @@ const normalizeOpenTarget = (raw: unknown): AgentHandoff | undefined => {
 };
 
 export function normalizeAgentResponseActions(
-  raw: unknown
+  raw: unknown,
+  sqlBlockAllowed?: (index: number) => boolean
 ): AgentResponseAction[] {
   if (!Array.isArray(raw)) return [];
 
   let primaryAction:
-    | Exclude<AgentResponseAction, { kind: "continue" }>
+    | Exclude<AgentResponseAction, { kind: "continue" | "sql-editor-block" }>
     | undefined;
   const continueActions: Extract<AgentResponseAction, { kind: "continue" }>[] =
     [];
   const seenPrompts = new Set<string>();
+  const sqlIndexes = new Set<number>();
   for (const candidate of raw) {
-    if (primaryAction && continueActions.length === MAX_CONTINUE_ACTIONS) break;
     if (!isRecord(candidate)) continue;
+    if (candidate.kind === "sql-editor-block") {
+      const { blockIndex } = candidate;
+      if (
+        sqlIndexes.size < MAX_SQL_BLOCK_ACTIONS &&
+        Object.keys(candidate).every(
+          (key) => key === "kind" || key === "blockIndex"
+        ) &&
+        typeof blockIndex === "number" &&
+        Number.isSafeInteger(blockIndex) &&
+        blockIndex >= 0 &&
+        !sqlIndexes.has(blockIndex) &&
+        (!sqlBlockAllowed || sqlBlockAllowed(blockIndex))
+      ) {
+        sqlIndexes.add(blockIndex);
+      }
+      continue;
+    }
+    if (primaryAction && continueActions.length === MAX_CONTINUE_ACTIONS)
+      continue;
     if (candidate.kind === "review-sql-fix") {
       if (
         Object.keys(candidate).every(
@@ -127,6 +148,7 @@ export function normalizeAgentResponseActions(
     if (
       candidate.kind === "draft-masking-rule" ||
       candidate.kind === "draft-masking-exemption" ||
+      candidate.kind === "draft-approval-rule" ||
       candidate.kind === "draft-semantic-type"
     ) {
       if (
@@ -221,7 +243,17 @@ export function normalizeAgentResponseActions(
       }
     }
   }
-  return primaryAction ? [primaryAction, ...continueActions] : continueActions;
+  return [
+    ...(primaryAction ? [primaryAction] : []),
+    ...continueActions,
+    ...Array.from(
+      sqlIndexes,
+      (blockIndex): AgentResponseAction => ({
+        kind: "sql-editor-block",
+        blockIndex,
+      })
+    ),
+  ];
 }
 
 export function extractPlanDraftSQL(answer: string): string | undefined {
@@ -245,39 +277,50 @@ export function acceptAgentResponseActions(
   },
   observedMaskingDraftIds: readonly string[] = [],
   observedExemptionDraftIds: readonly string[] = [],
-  observedSemanticTypeDraftIds: readonly string[] = []
+  observedSemanticTypeDraftIds: readonly string[] = [],
+  observedApprovalRuleDraftIds: readonly string[] = []
 ): AgentResponseAction[] {
   const normalizedActions = normalizeAgentResponseActions(proposed);
   const preparedMaskingDraft = normalizeAgentResponseActions([
     {
-      kind: observedSemanticTypeDraftIds.length
-        ? "draft-semantic-type"
-        : observedExemptionDraftIds.length
-          ? "draft-masking-exemption"
-          : "draft-masking-rule",
-      draftId: observedSemanticTypeDraftIds.length
-        ? observedSemanticTypeDraftIds.at(-1)
-        : observedExemptionDraftIds.length
-          ? observedExemptionDraftIds.at(-1)
-          : observedMaskingDraftIds.at(-1),
+      kind: observedApprovalRuleDraftIds.length
+        ? "draft-approval-rule"
+        : observedSemanticTypeDraftIds.length
+          ? "draft-semantic-type"
+          : observedExemptionDraftIds.length
+            ? "draft-masking-exemption"
+            : "draft-masking-rule",
+      draftId: observedApprovalRuleDraftIds.length
+        ? observedApprovalRuleDraftIds.at(-1)
+        : observedSemanticTypeDraftIds.length
+          ? observedSemanticTypeDraftIds.at(-1)
+          : observedExemptionDraftIds.length
+            ? observedExemptionDraftIds.at(-1)
+            : observedMaskingDraftIds.at(-1),
     },
   ])[0];
   if (
     preparedMaskingDraft?.kind === "draft-masking-rule" ||
     preparedMaskingDraft?.kind === "draft-masking-exemption" ||
+    preparedMaskingDraft?.kind === "draft-approval-rule" ||
     preparedMaskingDraft?.kind === "draft-semantic-type"
   ) {
     return [
       preparedMaskingDraft,
-      ...normalizedActions.filter((action) => action.kind === "continue"),
+      ...normalizedActions.filter(
+        (action) =>
+          action.kind === "continue" || action.kind === "sql-editor-block"
+      ),
     ];
   }
   const actions = normalizedActions.filter((action) => {
-    if (action.kind === "continue") return true;
+    if (action.kind === "continue" || action.kind === "sql-editor-block")
+      return true;
     if (action.kind === "review-sql-fix") return false;
     if (
       action.kind === "draft-masking-rule" ||
       action.kind === "draft-masking-exemption" ||
+      action.kind === "draft-approval-rule" ||
       action.kind === "draft-semantic-type"
     )
       return false;
@@ -305,6 +348,7 @@ export function acceptAgentResponseActions(
           action.kind === "draft-plan" ||
           action.kind === "draft-masking-rule" ||
           action.kind === "draft-masking-exemption" ||
+          action.kind === "draft-approval-rule" ||
           action.kind === "draft-semantic-type" ||
           action.kind === "draft-issue-comment")
     );

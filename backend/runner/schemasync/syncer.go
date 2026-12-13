@@ -13,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	omnianalysis "github.com/bytebase/omni/analysis"
 	metadatapb "github.com/bytebase/omni/metadata"
 	"github.com/pkg/errors"
 	"github.com/sourcegraph/conc/pool"
@@ -20,13 +21,14 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
-	"github.com/bytebase/bytebase/backend/common"
+	"github.com/bytebase/bytebase/backend/common/engines"
 	"github.com/bytebase/bytebase/backend/common/log"
 	"github.com/bytebase/bytebase/backend/component/dbfactory"
 	"github.com/bytebase/bytebase/backend/component/productmetrics"
 	"github.com/bytebase/bytebase/backend/enterprise"
 	storepb "github.com/bytebase/bytebase/backend/generated-go/store"
 	"github.com/bytebase/bytebase/backend/plugin/db"
+	"github.com/bytebase/bytebase/backend/plugin/parser"
 	"github.com/bytebase/bytebase/backend/store"
 )
 
@@ -426,14 +428,14 @@ func (s *Syncer) SyncDatabasesAsync(databases []*store.DatabaseMessage) {
 
 // GetInstanceMeta gets the instance metadata.
 func (s *Syncer) GetInstanceMeta(ctx context.Context, instance *store.InstanceMessage) (*db.InstanceMetadata, error) {
-	driver, err := s.dbFactory.GetAdminDatabaseDriver(ctx, instance, nil /* database */, db.ConnectionContext{})
+	deadlineCtx, cancelFunc := context.WithDeadline(ctx, time.Now().Add(syncTimeout))
+	defer cancelFunc()
+	driver, err := s.dbFactory.GetAdminDatabaseDriver(deadlineCtx, instance, nil /* database */, db.ConnectionContext{})
 	if err != nil {
 		return nil, err
 	}
 	defer driver.Close(ctx)
 
-	deadlineCtx, cancelFunc := context.WithDeadline(ctx, time.Now().Add(syncTimeout))
-	defer cancelFunc()
 	instanceMeta, err := driver.SyncInstance(deadlineCtx)
 	if err != nil {
 		return nil, errors.Wrapf(err, "failed to sync instance: %s", instance.ResourceID)
@@ -555,14 +557,13 @@ func (s *Syncer) doSyncDatabaseSchema(ctx context.Context, database *store.Datab
 	if instance == nil {
 		return "", errors.Errorf("instance %q not found", database.InstanceID)
 	}
-	driver, err := s.dbFactory.GetAdminDatabaseDriver(ctx, instance, database, db.ConnectionContext{})
+	deadlineCtx, cancelFunc := context.WithDeadline(ctx, time.Now().Add(syncTimeout))
+	defer cancelFunc()
+	driver, err := s.dbFactory.GetAdminDatabaseDriver(deadlineCtx, instance, database, db.ConnectionContext{})
 	if err != nil {
 		return "", err
 	}
 	defer driver.Close(ctx)
-	// Sync database schema
-	deadlineCtx, cancelFunc := context.WithDeadline(ctx, time.Now().Add(syncTimeout))
-	defer cancelFunc()
 	// Everything below describes the database as of this instant, so it is what
 	// orders this sync against the other syncs writing the same projection.
 	readAt := time.Now()
@@ -571,7 +572,7 @@ func (s *Syncer) doSyncDatabaseSchema(ctx context.Context, database *store.Datab
 		return "", errors.Wrapf(err, "failed to sync database schema for database %q", database.DatabaseName)
 	}
 	var schemaBuf bytes.Buffer
-	if err := driver.Dump(deadlineCtx, &schemaBuf, syncedDatabaseMetadata); err != nil {
+	if err := driver.Dump(deadlineCtx, &schemaBuf, withoutPriorBackupSchema(instance.Metadata.GetEngine(), syncedDatabaseMetadata)); err != nil {
 		return "", errors.Wrapf(err, "failed to dump database schema for database %q", database.DatabaseName)
 	}
 	rawDump := schemaBuf.Bytes()
@@ -658,36 +659,28 @@ func (s *Syncer) SyncDatabaseSchema(ctx context.Context, database *store.Databas
 }
 
 func (s *Syncer) databaseBackupAvailable(ctx context.Context, instance *store.InstanceMessage, dbMetadata *metadatapb.DatabaseSchemaMetadata) bool {
-	if !common.EngineSupportPriorBackup(instance.Metadata.GetEngine()) {
+	engine := instance.Metadata.GetEngine()
+	if _, ok := parser.Capability[omnianalysis.BackupGenerator](engine); !ok {
 		return false
 	}
-	switch instance.Metadata.GetEngine() {
-	case storepb.Engine_POSTGRES:
-		if dbMetadata == nil {
-			return false
-		}
-		for _, schema := range dbMetadata.Schemas {
-			if schema.GetName() == common.BackupDatabaseNameOfEngine(storepb.Engine_POSTGRES) {
+	dbName := engines.BackupDatabaseName(engine)
+	if location, _ := engines.PriorBackup(engine); location == engines.BackupInSchema {
+		for _, schema := range dbMetadata.GetSchemas() {
+			if schema.GetName() == dbName {
 				return true
 			}
 		}
-	case storepb.Engine_MYSQL, storepb.Engine_MARIADB, storepb.Engine_MSSQL, storepb.Engine_TIDB, storepb.Engine_ORACLE:
-		dbName := common.BackupDatabaseNameOfEngine(instance.Metadata.GetEngine())
-		backupDB, err := s.store.GetDatabase(ctx, &store.FindDatabaseMessage{
-			InstanceID:   &instance.ResourceID,
-			DatabaseName: &dbName,
-		})
-		if err != nil {
-			slog.Debug("Failed to get backup database", "err", err)
-			return false
-		}
-		return backupDB != nil
-	default:
-		// Unsupported database engine for backup
-		slog.Debug("Unsupported database engine for backup", "engine", instance.Metadata.GetEngine())
 		return false
 	}
-	return false
+	backupDB, err := s.store.GetDatabase(ctx, &store.FindDatabaseMessage{
+		InstanceID:   &instance.ResourceID,
+		DatabaseName: &dbName,
+	})
+	if err != nil {
+		slog.Debug("Failed to get backup database", "err", err)
+		return false
+	}
+	return backupDB != nil
 }
 
 func (s *Syncer) getOrDefaultSyncInterval(ctx context.Context, instance *store.InstanceMessage) time.Duration {
@@ -712,4 +705,19 @@ func getOrDefaultLastSyncTime(t *timestamppb.Timestamp) time.Time {
 		return t.AsTime()
 	}
 	return time.Unix(0, 0)
+}
+
+// withoutPriorBackupSchema leaves out the schema an engine keeps prior backups
+// in, since a dump restores the user's database. It returns a copy and leaves
+// metadata unchanged.
+func withoutPriorBackupSchema(engine storepb.Engine, metadata *metadatapb.DatabaseSchemaMetadata) *metadatapb.DatabaseSchemaMetadata {
+	location, backupSchema := engines.PriorBackup(engine)
+	if location != engines.BackupInSchema || metadata == nil {
+		return metadata
+	}
+	filtered := proto.CloneOf(metadata)
+	filtered.Schemas = slices.DeleteFunc(filtered.Schemas, func(schema *metadatapb.SchemaMetadata) bool {
+		return schema.Name == backupSchema
+	})
+	return filtered
 }

@@ -15,6 +15,7 @@ const buttonStyles = cva(
       appearance: {
         solid: "",
         soft: "",
+        "soft-accent": "",
         outline: "border border-control-border bg-transparent",
         secondary: "",
         ghost: "bg-transparent",
@@ -22,11 +23,11 @@ const buttonStyles = cva(
       },
       size: {
         // `default` is an alias for `md` — both render identically.
-        default: "h-9 px-3 text-sm leading-5 gap-1.5",
-        xs: "h-6 px-1.5 text-xs leading-4 gap-1",
-        sm: "h-7 px-2 text-xs leading-4 gap-1",
-        md: "h-9 px-3 text-sm leading-5 gap-1.5",
-        lg: "h-10 px-4 text-sm leading-5 gap-1.5",
+        default: "h-9 px-3 text-sm leading-5 gap-2",
+        xs: "h-6 px-1.5 text-xs leading-4 gap-1.5",
+        sm: "h-7 px-2 text-xs leading-4 gap-1.5",
+        md: "h-9 px-3 text-sm leading-5 gap-2",
+        lg: "h-10 px-4 text-sm leading-5 gap-2",
       },
     },
     compoundVariants: [
@@ -40,6 +41,11 @@ const buttonStyles = cva(
         appearance: "soft",
         className:
           "bg-control-bg text-control hover:bg-control-bg-hover hover:text-control-hover",
+      },
+      {
+        variant: "default",
+        appearance: "soft-accent",
+        className: "bg-accent/10 text-accent hover:bg-accent/15",
       },
       {
         variant: "default",
@@ -68,7 +74,7 @@ const buttonStyles = cva(
       },
       {
         variant: "destructive",
-        appearance: "soft",
+        appearance: ["soft", "soft-accent"],
         className: "bg-error/10 text-error hover:bg-error/15",
       },
       {

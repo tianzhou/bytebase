@@ -8,9 +8,9 @@ import (
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
+	storepb "github.com/bytebase/bytebase/backend/generated-go/store"
 	v1pb "github.com/bytebase/bytebase/backend/generated-go/v1"
-	"github.com/bytebase/bytebase/backend/plugin/parser/base"
-	"github.com/bytebase/bytebase/backend/plugin/parser/partiql"
+	"github.com/bytebase/bytebase/backend/plugin/parser"
 )
 
 const (
@@ -94,6 +94,19 @@ func buildStageWithSources(t *testing.T, sources map[string][]byte, fixtures ...
 // buildStageWithInput takes the sources and releases from extra.
 func buildStageWithInput(t *testing.T, extra Input, fixtures ...taskFixture) []*Task {
 	t.Helper()
+	result := buildResult(t, extra, fixtures...)
+	require.Len(t, result.Stages, 1)
+	return result.Stages[0].Tasks
+}
+
+// buildResult builds the result for one prod stage holding the fixtures. It
+// takes the sources, releases and statement pool from extra, and a new pool
+// when extra has none.
+func buildResult(t *testing.T, extra Input, fixtures ...taskFixture) *Result {
+	t.Helper()
+	if extra.Statements == nil {
+		extra.Statements = NewStatementPool()
+	}
 	created := time.Date(2026, 11, 12, 0, 0, 0, 0, time.UTC)
 	stage := &v1pb.Stage{Name: testStage, Environment: "environments/prod"}
 	in := Input{
@@ -103,6 +116,7 @@ func buildStageWithInput(t *testing.T, extra Input, fixtures ...taskFixture) []*
 		Logs:        map[string]*LogDigest{},
 		Sources:     extra.Sources,
 		Releases:    extra.Releases,
+		Statements:  extra.Statements,
 	}
 	for _, f := range fixtures {
 		task := &v1pb.Task{
@@ -129,13 +143,11 @@ func buildStageWithInput(t *testing.T, extra Input, fixtures ...taskFixture) []*
 			}
 			in.TaskRuns = append(in.TaskRuns, run)
 			if i == len(f.runs)-1 && f.log != nil {
-				in.Logs[run.Name] = DigestLog(&v1pb.TaskRunLog{Entries: f.log})
+				in.Logs[run.Name] = DigestLog(&v1pb.TaskRunLog{Entries: f.log}, in.Statements)
 			}
 		}
 	}
-	result := Build(in)
-	require.Len(t, result.Stages, 1)
-	return result.Stages[0].Tasks
+	return Build(in)
 }
 
 func TestDetailStage(t *testing.T) {
@@ -628,7 +640,7 @@ func TestNeededSources(t *testing.T) {
 		stage.Tasks = append(stage.Tasks, task)
 		run := &v1pb.TaskRun{Name: task.Name + "/taskRuns/a", Status: v1pb.TaskRun_DONE}
 		runs = append(runs, run)
-		logs[run.Name] = DigestLog(&v1pb.TaskRunLog{Entries: entries})
+		logs[run.Name] = DigestLog(&v1pb.TaskRunLog{Entries: entries}, NewStatementPool())
 	}
 	release := &v1pb.Task_DatabaseUpdate{Source: &v1pb.Task_DatabaseUpdate_Release{Release: "projects/example/releases/r1"}}
 	sheet := &v1pb.Task_DatabaseUpdate{Source: &v1pb.Task_DatabaseUpdate_Sheet{Sheet: "projects/example/sheets/s1"}}
@@ -644,7 +656,7 @@ func TestNeededSources(t *testing.T) {
 	require.Equal(t, "projects/example/sheets/s1", SourceRef{Sheet: "projects/example/sheets/s1"}.Key())
 }
 
-// The drivers log byte ranges of what base.ParseTransactionConfig returns, so
+// The drivers log byte ranges of what parser.ParseTransactionConfig returns, so
 // executedSource has to return the same text for every script.
 func TestExecutedSourceMatchesTheDrivers(t *testing.T) {
 	scripts := []string{
@@ -661,16 +673,18 @@ func TestExecutedSourceMatchesTheDrivers(t *testing.T) {
 		"-- txn-mode = off",
 		"/* block */\n-- txn-mode = off\nSELECT 1;",
 		"-- gh-ost = {}\n-- txn-mode = on\nALTER TABLE t ADD COLUMN b int;",
+		"\uFEFF-- txn-mode = off\r\nSELECT 1;\r\n",
+		"\uFEFFSELECT 1;",
 	}
 	for _, script := range scripts {
-		_, want := base.ParseTransactionConfig(script)
+		_, want := parser.ParseTransactionConfig(script)
 		require.Equal(t, want, executedSource(script), "script %q", script)
 	}
 }
 
 func TestBuildLeavesAmbiguousDirectiveStatementsUnavailable(t *testing.T) {
 	source := "-- txn-mode = off\n-- backfill\nUPDATE t SET a = 1;\nDELETE FROM t WHERE a = 2;"
-	_, executed := base.ParseTransactionConfig(source)
+	_, executed := parser.ParseTransactionConfig(source)
 	first := int32(len("-- backfill\nUPDATE t SET a = 1;"))
 
 	fixture := taskFixture{
@@ -867,12 +881,12 @@ func TestBuildCutsStatementsFromTheStoredFileWhenTheRangesNeedIt(t *testing.T) {
 
 func TestBuildLeavesEarlyDynamoDBFailureStatementUnavailable(t *testing.T) {
 	source := "-- txn-mode = off\nINSERT INTO missing VALUE {'id': 1};\nINSERT INTO another_table VALUE {'id': 2, 'description': 'long enough to cover the directive'};"
-	statements, err := partiql.SplitSQL(source)
+	statements, err := parser.SplitMultiSQL(storepb.Engine_DYNAMODB, source)
 	require.NoError(t, err)
 	require.Len(t, statements, 2)
 	first := statements[0]
 	entry := failedCommandEntry("", "ResourceNotFoundException")
-	entry.CommandExecute.Range = &v1pb.Range{Start: first.Range.Start, End: first.Range.End}
+	entry.CommandExecute.Range = &v1pb.Range{Start: 0, End: int32(len(first.Text))}
 	task := buildStageWithSources(t, map[string][]byte{SourceKey(testReleaseName, "0001"): []byte(source)}, taskFixture{
 		id: "crm", status: v1pb.Task_FAILED, release: true,
 		runs: []v1pb.TaskRun_Status{v1pb.TaskRun_FAILED},
@@ -944,7 +958,7 @@ func TestBuildKeepsABoundedNumberOfCommands(t *testing.T) {
 	}
 	entries = append(entries, failedCommandEntry("ALTER TABLE t ADD COLUMN b int", "column exists"))
 
-	digest := DigestLog(&v1pb.TaskRunLog{Entries: entries})
+	digest := DigestLog(&v1pb.TaskRunLog{Entries: entries}, NewStatementPool())
 	require.Len(t, digest.scopes[0].commands, KeptCommands+1, "the log's other commands are dropped with the log")
 
 	tasks := buildStageWithSources(t, map[string][]byte{SourceKey(testReleaseName, "0001"): []byte(source)}, taskFixture{

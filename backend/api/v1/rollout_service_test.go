@@ -3,9 +3,12 @@ package v1
 import (
 	"context"
 	"fmt"
+	"math"
 	"testing"
 	"time"
 
+	omnianalysis "github.com/bytebase/omni/analysis"
+	metadatapb "github.com/bytebase/omni/metadata"
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/protobuf/types/known/timestamppb"
@@ -14,9 +17,7 @@ import (
 	"github.com/bytebase/bytebase/backend/common/testcontainer"
 	"github.com/bytebase/bytebase/backend/component/review"
 	storepb "github.com/bytebase/bytebase/backend/generated-go/store"
-	v1pb "github.com/bytebase/bytebase/backend/generated-go/v1"
-	"github.com/bytebase/bytebase/backend/plugin/db"
-	_ "github.com/bytebase/bytebase/backend/plugin/db/pg"
+	_ "github.com/bytebase/bytebase/backend/plugin/db/drivers"
 	"github.com/bytebase/bytebase/backend/store"
 )
 
@@ -30,6 +31,7 @@ func TestClassifyRolloutError(t *testing.T) {
 		return &review.Error{Code: review.ErrorFailedPrecondition, Reason: reason, Err: errors.New("refused")}
 	}
 	require.ErrorIs(t, classifyRolloutError(workflowErr(review.ReasonDraftIssue)), errDraftIssueNotSubmitted)
+	require.True(t, IsRolloutIssueRequiredError(classifyRolloutError(workflowErr(review.ReasonIssueRequired))))
 	require.True(t, IsStaleRolloutApprovalError(classifyRolloutError(workflowErr(review.ReasonApprovalRequired))))
 	require.True(t, IsStaleRolloutApprovalError(classifyRolloutError(workflowErr(review.ReasonStaleInput))))
 	require.True(t, IsStaleRolloutApprovalError(classifyRolloutError(errors.Wrap(errStaleRolloutApproval, "building tasks"))))
@@ -346,47 +348,56 @@ func TestRolloutCreationStoresReleaseState(t *testing.T) {
 	require.Nil(t, missing[0].Payload.GetReleaseState())
 }
 
-func TestGetSessionRequiresTaskRunSessionReader(t *testing.T) {
-	t.Parallel()
-	for _, engine := range []storepb.Engine{storepb.Engine_POSTGRES, storepb.Engine_COCKROACHDB} {
-		t.Run(engine.String(), func(t *testing.T) {
-			t.Parallel()
-			session, err := getSession(context.Background(), engine, nil, "bytebase-taskrun-1")
-			require.Nil(t, session)
-			require.ErrorContains(t, err, "TaskRunSessionReader")
-		})
+func TestGenerateRestoreSQL(t *testing.T) {
+	database := &metadatapb.DatabaseSchemaMetadata{Name: "db", Schemas: []*metadatapb.SchemaMetadata{{Name: "public", Tables: []*metadatapb.TableMetadata{{
+		Name:    "t",
+		Columns: []*metadatapb.ColumnMetadata{{Name: "id", Type: "int"}, {Name: "a", Type: "int"}},
+		Indexes: []*metadatapb.IndexMetadata{{Name: "pk", Primary: true, Unique: true, Expressions: []string{"id"}}},
+	}}}}}
+	catalog := omnianalysis.Catalog{GetDatabase: func(context.Context, string) (*omnianalysis.Database, error) {
+		return store.NewDatabaseMetadata(database, nil, nil, storepb.Engine_POSTGRES, false).Omni(), nil
+	}}
+	item := &storepb.PriorBackupDetail_Item{
+		SourceTable:   &storepb.PriorBackupDetail_Item_Table{Database: "projects/p1/instances/i1/databases/db", Table: "t"},
+		TargetTable:   &storepb.PriorBackupDetail_Item_Table{Database: "instances/i1/databases/bb", Schema: "bb", Table: "b_t"},
+		StartPosition: &storepb.Position{Line: 3, Column: 0},
+		EndPosition:   &storepb.Position{Line: 3, Column: math.MaxInt32},
 	}
-	_, err := getSession(context.Background(), storepb.Engine_POSTGRES, noReaderDriver{}, "bytebase-taskrun-1")
-	require.ErrorContains(t, err, "TaskRunSessionReader")
-
-	_, err = getSession(context.Background(), storepb.Engine_MYSQL, sessionReaderDriver{}, "bytebase-taskrun-1")
-	require.ErrorContains(t, err, "only supported for PostgreSQL and CockroachDB")
-}
-
-// sessionReaderDriver stands in for a driver whose engine package reads its own
-// sessions, as PostgreSQL and CockroachDB do.
-type sessionReaderDriver struct {
-	db.Driver
-	session *v1pb.TaskRunSession
-}
-
-func (d sessionReaderDriver) TaskRunSession(context.Context, string) (*v1pb.TaskRunSession, error) {
-	return d.session, nil
-}
-
-// noReaderDriver is a driver without TaskRunSessionReader.
-type noReaderDriver struct {
-	db.Driver
-}
-
-func TestGetSessionPrefersTheDriversOwnRead(t *testing.T) {
-	t.Parallel()
-	want := &v1pb.TaskRunSession{
-		Session: &v1pb.TaskRunSession_Postgres_{Postgres: &v1pb.TaskRunSession_Postgres{
-			Session: &v1pb.TaskRunSession_Postgres_Session{Pid: "42", Query: "SELECT 1"},
-		}},
-	}
-	got, err := getSession(context.Background(), storepb.Engine_POSTGRES, sessionReaderDriver{session: want}, "bytebase-taskrun-1")
+	sql, err := generateRestoreSQL(context.Background(), storepb.Engine_POSTGRES, catalog, false, "SET ROLE admin;\nDELETE FROM t WHERE id = 1;\nUPDATE t SET a = 2 WHERE id = 2;", item)
 	require.NoError(t, err)
-	require.Equal(t, want, got)
+	require.Equal(t, "SET ROLE admin;\n/*\nOriginal SQL:\nUPDATE t SET a = 2 WHERE id = 2\n*/\n"+
+		`INSERT INTO "public"."t" ("id", "a") SELECT "id", "a" FROM "bb"."b_t" ON CONFLICT ON CONSTRAINT "pk" DO UPDATE SET "a" = EXCLUDED."a";`, sql)
+
+	_, err = generateRestoreSQL(context.Background(), storepb.Engine_OCEANBASE, catalog, false, "DELETE FROM t", item)
+	require.EqualError(t, err, "engine OCEANBASE is not supported")
+}
+
+func TestBackupItemDatabases(t *testing.T) {
+	for _, tc := range []struct {
+		item *storepb.PriorBackupDetail_Item
+		err  string
+	}{
+		{nil, "backup item is nil"},
+		{&storepb.PriorBackupDetail_Item{}, "backup item source table is nil"},
+		{&storepb.PriorBackupDetail_Item{SourceTable: &storepb.PriorBackupDetail_Item_Table{}}, "backup item target table is nil"},
+		{&storepb.PriorBackupDetail_Item{
+			SourceTable: &storepb.PriorBackupDetail_Item_Table{Database: "bad"},
+			TargetTable: &storepb.PriorBackupDetail_Item_Table{},
+		}, "failed to get source database ID for bad"},
+		{&storepb.PriorBackupDetail_Item{
+			SourceTable: &storepb.PriorBackupDetail_Item_Table{Database: "instances/i1/databases/src"},
+			TargetTable: &storepb.PriorBackupDetail_Item_Table{Database: "bad"},
+		}, "failed to get target database ID for bad"},
+	} {
+		_, _, err := backupItemDatabases(tc.item)
+		require.ErrorContains(t, err, tc.err)
+	}
+
+	source, backup, err := backupItemDatabases(&storepb.PriorBackupDetail_Item{
+		SourceTable: &storepb.PriorBackupDetail_Item_Table{Database: "instances/i1/databases/src"},
+		TargetTable: &storepb.PriorBackupDetail_Item_Table{Database: "projects/p1/instances/i1/databases/bak"},
+	})
+	require.NoError(t, err)
+	require.Equal(t, "src", source)
+	require.Equal(t, "bak", backup)
 }

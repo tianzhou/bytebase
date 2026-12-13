@@ -5,6 +5,8 @@ import {
   PolicyType,
 } from "@/types/proto-es/v1/org_policy_service_pb";
 import { type SchemaInfo, schemas } from "./gen/openapi-index";
+// Base UI reads the user agent on load, so load it before the navigator stub.
+import "@/lib/toast";
 
 const mocks = vi.hoisted(() => ({
   fetch: vi.fn(),
@@ -116,6 +118,92 @@ const getRequestBody = (): unknown => {
 };
 
 describe("callApi", () => {
+  test("a previously approved approval replacement is still blocked before transport", async () => {
+    mocks.fetch.mockResolvedValue(createResponse({ status: 200, body: {} }));
+    const result = await dispatchPreparedApiCall({
+      operationId: "bytebase.v1.SettingService.UpdateSetting",
+      path: "/bytebase.v1.SettingService/UpdateSetting",
+      body: JSON.stringify({
+        setting: { name: "settings/WORKSPACE_APPROVAL" },
+      }),
+    });
+    expect(JSON.parse(result)).toMatchObject({
+      error: expect.stringContaining("native"),
+      agentExecution: { result: "not-sent", effects: "none" },
+    });
+    expect(mocks.fetch).not.toHaveBeenCalled();
+    expect(mocks.refreshTokens).not.toHaveBeenCalled();
+  });
+
+  test.each([
+    { status: 200, body: { results: [] }, kind: "response" },
+    {
+      status: 403,
+      body: { code: "permission_denied", message: "Denied" },
+      kind: "error",
+    },
+  ])(
+    "timestamps a known Query $kind at dispatch after preflight",
+    async ({ status, body, kind }) => {
+      let now = 1_000;
+      const clock = vi.spyOn(Date, "now").mockImplementation(() => now);
+      const sink = vi.fn();
+      mocks.fetch.mockImplementation(async () => {
+        now = 3_000;
+        return createResponse({ status, body });
+      });
+      try {
+        await dispatchPreparedApiCall(
+          {
+            operationId: "bytebase.v1.SQLService.Query",
+            path: "/bytebase.v1.SQLService/Query",
+            body: "{}",
+          },
+          {
+            validateBeforeSend: async () => {
+              now = 2_000;
+              return true;
+            },
+            onQueryObservation: sink,
+          }
+        );
+        expect(sink).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ kind, beginTimestampMS: 2_000 })
+        );
+      } finally {
+        clock.mockRestore();
+      }
+    }
+  );
+  test("publishes the single typed native Query observation even when native rendering fails", async () => {
+    const sink = vi.fn(() => {
+      throw Error("stale native view");
+    });
+    mocks.fetch.mockResolvedValue(
+      createResponse({
+        status: 200,
+        body: { results: [{ columnNames: ["example"] }] },
+      })
+    );
+    const result = await dispatchPreparedApiCall(
+      {
+        operationId: "bytebase.v1.SQLService.Query",
+        path: "/bytebase.v1.SQLService/Query",
+        body: "{}",
+      },
+      { onQueryObservation: sink }
+    );
+    expect(sink).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "response",
+        response: expect.objectContaining({
+          $typeName: "bytebase.v1.QueryResponse",
+        }),
+      })
+    );
+    expect(JSON.parse(result).agentExecution.reason).toBe("rpc-success");
+    expect(mocks.fetch).toHaveBeenCalledOnce();
+  });
   test("classifies a paid-feature response on direct READ dispatch without retrying", async () => {
     mocks.getEndpointPath.mockReturnValue(
       "/bytebase.v1.DatabaseGroupService/ListDatabaseGroups"
@@ -192,8 +280,8 @@ describe("callApi", () => {
     );
     const result = JSON.parse(
       await directDispatch({
-        operationId: "bytebase.v1.SettingService.UpdateSetting",
-        path: "/bytebase.v1.SettingService/UpdateSetting",
+        operationId: "bytebase.v1.ProjectService.UpdateProject",
+        path: "/bytebase.v1.ProjectService/UpdateProject",
         body: "not JSON",
       })
     );

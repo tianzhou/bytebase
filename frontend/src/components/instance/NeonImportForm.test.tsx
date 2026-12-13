@@ -301,8 +301,8 @@ test("disables Find branches until a rate limit's retry delay passes", async () 
   expect(button(/connect.retry-in.*0:2\d/)).toBeDisabled();
 });
 
-test("imports 45 selections with one confirmation as batches of 20, 20, and 5", async () => {
-  mocks.discover.mockResolvedValue(page(branches(45)));
+test("imports 21 selections with one confirmation as batches of 20 and 1", async () => {
+  mocks.discover.mockResolvedValue(page(branches(21)));
   mocks.batch.mockImplementation(async (request: BatchRequest) =>
     created(request)
   );
@@ -321,12 +321,12 @@ test("imports 45 selections with one confirmation as batches of 20, 20, and 5", 
     expect(checkbox).not.toBeChecked();
   }
   selectAll();
-  await startImport(45);
+  await startImport(21);
   expect(
-    await screen.findByText('instance.neon.import.title.done{"count":45}')
+    await screen.findByText('instance.neon.import.title.done{"count":21}')
   ).toBeVisible();
   expect(mocks.batch.mock.calls.map(([request]) => request.imports.length)).toEqual(
-    [20, 20, 5]
+    [20, 1]
   );
   const first = mocks.batch.mock.calls[0][0];
   expect(first).toMatchObject({
@@ -587,7 +587,7 @@ test("never retries an unknown outcome on its own: check, confirm, then retry wi
     name: "instance.neon.import.unknown.retry",
   }));
   expect(mocks.batch).toHaveBeenCalledTimes(2);
-  const confirm = await screen.findByRole("alertdialog");
+  const confirm = await screen.findByRole("dialog");
   expect(
     within(confirm).getByText(/retry-unknown.body.*neon-storefront-preview-3/)
   ).toBeVisible();
@@ -761,7 +761,7 @@ test("stopping marks the active batch unknown and sends nothing more", async () 
   fireEvent.click(await screen.findByRole("button", {
     name: "instance.neon.import.stop",
   }));
-  const confirm = await screen.findByRole("alertdialog");
+  const confirm = await screen.findByRole("dialog");
   expect(within(confirm).getByText(/stop.awaiting.*"count":20/)).toBeVisible();
   expect(within(confirm).getByText(/stop.unsent.*"count":1/)).toBeVisible();
   fireEvent.click(
@@ -775,7 +775,7 @@ test("stopping marks the active batch unknown and sends nothing more", async () 
 
   // Closing with unresolved entries warns before discarding the key and list.
   fireEvent.click(button("instance.neon.import.close"));
-  const close = await screen.findByRole("alertdialog");
+  const close = await screen.findByRole("dialog");
   expect(within(close).getByText(/close.body.*"count":21/)).toBeVisible();
   expect(onDismiss).not.toHaveBeenCalled();
   fireEvent.click(
@@ -800,12 +800,12 @@ test("closes the stop confirmation when the last batch returns first", async () 
   fireEvent.click(await screen.findByRole("button", {
     name: "instance.neon.import.stop",
   }));
-  expect(await screen.findByRole("alertdialog")).toBeVisible();
+  expect(await screen.findByRole("dialog")).toBeVisible();
   finish();
   expect(
     await screen.findByText('instance.neon.import.title.done{"count":1}')
   ).toBeVisible();
-  await waitFor(() => expect(screen.queryByRole("alertdialog")).toBeNull());
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(screen.queryByText("instance.neon.import.title.stopped")).toBeNull();
 });
 

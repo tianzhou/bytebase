@@ -100,32 +100,32 @@ vi.mock("@/utils", () => ({
     ds.projectId !== "",
 }));
 
-vi.mock("../ui/alert-dialog", () => ({
-  AlertDialog: ({
+vi.mock("../ui/dialog", () => ({
+  Dialog: ({
     children,
     open,
   }: {
     children: React.ReactNode;
     open?: boolean;
   }) => (open ? <div>{children}</div> : null),
-  AlertDialogContent: ({
+  DialogContent: ({
     children,
     className,
   }: {
     children: React.ReactNode;
     className?: string;
   }) => (
-    <div className={className} data-testid="alert-dialog-content">
+    <div className={className} data-testid="dialog-content">
       {children}
     </div>
   ),
-  AlertDialogDescription: ({ children }: { children: React.ReactNode }) => (
+  DialogDescription: ({ children }: { children: React.ReactNode }) => (
     <div>{children}</div>
   ),
-  AlertDialogFooter: ({ children }: { children: React.ReactNode }) => (
+  DialogFooter: ({ children }: { children: React.ReactNode }) => (
     <div>{children}</div>
   ),
-  AlertDialogTitle: ({ children }: { children: React.ReactNode }) => (
+  DialogTitle: ({ children }: { children: React.ReactNode }) => (
     <div>{children}</div>
   ),
 }));
@@ -725,8 +725,18 @@ describe("InstanceFormButtons", () => {
     expect(askAgentButton).toBeDefined();
 
     expect(askAgentButton).toHaveAttribute("data-appearance", "ghost");
-    expect(askAgentButton).toHaveAttribute("data-size", "md");
+    expect(askAgentButton).toHaveAttribute("data-size", "sm");
     expect(askAgentButton?.querySelector(".lucide-bot")).not.toBeNull();
+    const alert = container.querySelector('[role="alert"]');
+    const footer = alert?.querySelector('[data-slot="alert-footer"]');
+    const actions = askAgentButton?.closest('[data-slot="alert-actions"]');
+    expect(footer).not.toBeNull();
+    expect(footer?.parentElement).toBe(alert?.querySelector("h5")?.parentElement);
+    expect(footer).toBe(footer?.parentElement?.lastElementChild);
+    expect(actions?.parentElement).toBe(footer);
+    expect(actions).toHaveClass("justify-start", "w-full", "flex-wrap");
+    expect(askAgentButton).toHaveClass("bg-background", "border-control-border", "text-control");
+    expect(askAgentButton).not.toHaveClass("text-accent", "mt-3");
 
     await act(async () => {
       askAgentButton?.click();
@@ -813,12 +823,32 @@ describe("InstanceFormButtons", () => {
     });
 
     expect(
-      container.querySelector('[data-testid="alert-dialog-content"]')
+      container.querySelector('[data-testid="dialog-content"]')
     ).toHaveClass("max-w-2xl");
 
     await act(async () => {
       root.unmount();
     });
+  });
+
+  test("keeps a create failure visible without an empty footer when Agent help is unavailable", async () => {
+    mocks.createInstance.mockRejectedValue(new ConnectError("permission denied", Code.PermissionDenied));
+    const container = document.createElement("div");
+    const root = createRoot(container);
+    try {
+      await act(async () => root.render(<InstanceFormButtons />));
+      const createButton = Array.from(container.querySelectorAll("button")).find(button => button.textContent?.includes("common.create"));
+      await act(async () => {
+        createButton?.click();
+        await flushPromises();
+      });
+      const alert = container.querySelector('[role="alert"]');
+      expect(alert).toHaveTextContent("permission denied");
+      expect(alert?.querySelector('[data-slot="alert-footer"]')).toBeNull();
+      expect(alert?.querySelector("button")).toBeNull();
+    } finally {
+      await act(async () => root.unmount());
+    }
   });
 
   test("opens read-only Agent help instead of continuing after a failed create-time test", async () => {
